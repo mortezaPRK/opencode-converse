@@ -1,6 +1,11 @@
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Plugin } from "@opencode/plugin";
+import { Model, Plugin, Provider } from "@opencode/plugin";
+import {
+  REALTIME_MODEL,
+  registerRealtimeHandler,
+  type RealtimeRegistration,
+} from "./realtime/index.js";
 import { Converse, RPC_PROTOCOL } from "./rpc.js";
 import {
   AGENT,
@@ -21,10 +26,12 @@ const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export default Plugin.define({
   id: "converse",
   async setup(ctx) {
-    const supervisor = new Supervisor(ctx, parseOptions(ctx.options));
+    const options = parseOptions(ctx.options);
+    const supervisor = new Supervisor(ctx, options);
     const toolIDs = new Set(Object.keys(TOOL_SCHEMAS).map((name) => `converse_${name}`));
     const registrations: { dispose(): Promise<void> }[] = [];
     const controller = new AbortController();
+    let realtime: RealtimeRegistration | undefined;
     try {
       registrations.push(
         await ctx.agent.transform((editor) => {
@@ -103,6 +110,55 @@ export default Plugin.define({
           idle: async (input) => supervisor.setIdle(input.supervisorID, input.idle),
         }),
       );
+      const config = options.realtimeBridge;
+      if (config?.enabled) {
+        registrations.push(
+          await ctx.provider.transform((editor) => {
+            const providerID = Provider.ID.make("converse");
+            const settings = {
+              baseURL: config.publicBaseURL,
+              // Upstream's voice picker requires a configured key for ephemeral
+              // auth. Minting here is keyless; this marker is not a credential.
+              ...(config.auth === "ephemeral" ? { apiKey: "converse-local" } : {}),
+            };
+            const model = {
+              ...Model.Info.default(providerID, Model.ID.make(REALTIME_MODEL)),
+              name: "Converse Local Voice",
+              capabilities: { tools: false, input: ["audio"], output: ["audio", "text"] },
+              type: "realtime",
+              realtime: {
+                protocol: "openai-realtime",
+                transports: ["websocket"],
+                auth: config.auth,
+              },
+              settings,
+            } satisfies Model.Info & {
+              // realtime metadata was added upstream after the 2.3.0 SDK types.
+              realtime: {
+                protocol: "openai-realtime";
+                transports: ["websocket"];
+                auth: typeof config.auth;
+              };
+            };
+            editor.add({
+              info: {
+                id: providerID,
+                name: "OpenCode Converse",
+                activation: "enabled",
+                package: "@ai-sdk/openai",
+              },
+              models: [model],
+            });
+          }),
+        );
+        realtime = await registerRealtimeHandler({
+          ...config,
+          ctx,
+          supervisor,
+          runtime: options.runtime,
+          packageRoot: PACKAGE_ROOT,
+        });
+      }
     } catch (error) {
       await Promise.allSettled(
         registrations.reverse().map((registration) => registration.dispose()),
@@ -112,10 +168,14 @@ export default Plugin.define({
     const stream = watchWorkers(ctx.event, supervisor, controller.signal);
     return async () => {
       controller.abort();
-      await Promise.allSettled(
-        registrations.reverse().map((registration) => registration.dispose()),
-      );
-      await stream;
+      try {
+        await realtime?.unregister();
+      } finally {
+        await Promise.allSettled(
+          registrations.reverse().map((registration) => registration.dispose()),
+        );
+        await stream;
+      }
     };
   },
 });

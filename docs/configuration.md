@@ -298,6 +298,91 @@ While spoken output is paused nothing is audible, so there is no echo and the no
 (non-strict) speech-start check applies instead of the playback guard. Interrupting
 while paused discards the held speech; it is not resumed afterwards.
 
+## Remote Voice & OpenCode iOS App (`realtimeBridge`)
+
+One conversation runs per machine, and a Realtime voice session counts: while a phone
+session is open, starting a desktop conversation fails with "already running", and a
+phone session started during a desktop conversation is refused with a
+`conversation_already_running` error before any session or audio endpoint is created.
+
+`realtimeBridge` is an opt-in OpenCode Realtime Voice Provider. It lets the
+official OpenCode iOS app start a voice session that runs on your Mac through
+Converse. It is off by default and changes nothing until you enable it.
+
+```jsonc
+"realtimeBridge": {
+  "enabled": true,
+  "host": "127.0.0.1",
+  "port": 8765,
+  "publicBaseURL": "https://<your-mac>.tailnet.ts.net/v1",
+  "auth": "ephemeral"
+}
+```
+
+| Field           | Default       | Rules                                                                                                                                                                    |
+| --------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`       | `false`       | Starts the local OpenAI Realtime-compatible HTTP/WebSocket server and registers the custom `converse` / `converse-realtime` `type: "realtime"` model in OpenCode.        |
+| `host`          | `"127.0.0.1"` | Local interface to bind. Keep `"127.0.0.1"` when exposing the port with `tailscale serve` or OpenTunnel.                                                                 |
+| `port`          | `8765`        | Integer `0`–`65535`. Local port for `POST /v1/realtime/client_secrets` and `WS /v1/realtime`.                                                                            |
+| `publicBaseURL` | none          | Required when `enabled: true`. Public `https://` (or `http://`) base URL ending in `/v1` that OpenCode clients can reach, for example `https://<mac>.tailnet.ts.net/v1`. |
+| `auth`          | `"ephemeral"` | `"ephemeral"` or `"none"`. See [Security](#security-note).                                                                                                               |
+
+### How it works
+
+`publicBaseURL` must be an absolute URL without credentials, a query string, or a
+fragment. Use a hostname or an IP address (without a scheme or port) for `host`.
+Specify IPv6 bind addresses without brackets.
+
+When `enabled` is `true`, the plugin starts the local bridge with the conversation
+runtime and registers the `converse` / `converse-realtime` model with OpenCode. It is
+listed first in `GET /api/experimental/voice/models`, so OpenCode selects it as the
+default voice model.
+
+The Rust engine runs in headless mode at 24 kHz PCM16. The client device supplies
+the audio, so the iOS app handles capture and playback. On iOS, echo cancellation
+is done on the device. The voice session keeps everything Converse does on the
+desktop: multi-agent voices, vocative addressing (`Ada, …`), `agentChat`, and
+worker delegation to sessions. Audio and speech models still stay on your Mac.
+
+### Expose the port with Tailscale or OpenTunnel
+
+The iOS app must reach `publicBaseURL` over the network, so forward the local
+port with a private HTTPS endpoint. With Tailscale:
+
+```sh
+tailscale serve --bg http://127.0.0.1:8765
+```
+
+Then set `publicBaseURL` to the HTTPS name Tailscale prints for this machine,
+with `/v1` appended:
+
+```jsonc
+"publicBaseURL": "https://<your-host>.tailnet.ts.net/v1"
+```
+
+OpenTunnel works the same way: point its HTTPS tunnel at `http://127.0.0.1:8765` and
+use the tunnel's public URL, ending in `/v1`, as `publicBaseURL`. Restart the
+conversation after changing any of these options.
+
+### Connect from the OpenCode iOS app
+
+1. Make sure the Mac runs OpenCode with Converse and the Tailscale or OpenTunnel
+   endpoint is up.
+2. In the OpenCode iOS app, start a voice session.
+3. OpenCode selects the registered local `converse-realtime` model automatically.
+   You do not need to pick it.
+
+### Security note
+
+- Keep `host` at `"127.0.0.1"`. The bridge is then reachable only through the
+  Tailscale or OpenTunnel endpoint, not from other machines on your network.
+- Keep `auth: "ephemeral"` (the default). OpenCode requests a short-lived,
+  single-use token from `POST ${publicBaseURL}/realtime/client_secrets` and presents
+  it to `WS /v1/realtime` with `Authorization: Bearer` or the
+  `Sec-WebSocket-Protocol` value `openai-insecure-api-key.<token>`.
+- Use `auth: "none"` only on a private, trusted network such as a personal tailnet,
+  where any device that can reach the endpoint can open a voice session.
+
 ## Host preferences
 
 Microphone and speaker device selections are local host preferences stored by

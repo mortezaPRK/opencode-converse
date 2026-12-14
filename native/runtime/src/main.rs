@@ -167,12 +167,22 @@ fn reader(tx: SyncSender<Input>, stop: Arc<AtomicU8>) {
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Native,
+    Headless,
     Fixture,
     LoadingFixture,
 }
 
 fn fixture_allowed(debug_assertions: bool) -> bool {
     debug_assertions
+}
+
+/// A headless engine needs the host's audio pipe; a device engine must not get one.
+fn audio_pipe_matches_mode(mode: Mode, settings: &protocol::Settings) -> bool {
+    match mode {
+        Mode::Native => settings.headless_audio.is_none(),
+        Mode::Headless => settings.headless_audio.is_some(),
+        Mode::Fixture | Mode::LoadingFixture => true,
+    }
 }
 
 struct Backend {
@@ -366,7 +376,9 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
         }
         paths::set_test_state_dir(path);
     }
-    if mode != Mode::Native && !fixture_allowed(cfg!(debug_assertions)) {
+    if matches!(mode, Mode::Fixture | Mode::LoadingFixture)
+        && !fixture_allowed(cfg!(debug_assertions))
+    {
         error("fixture_unavailable", "Test-only fixture modes require compiled debug assertions; local storage was not accessed.");
         return 1;
     }
@@ -432,6 +444,17 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
         let mut actions = vec![];
         match input {
             Input::Host(Host::Init { settings, .. }) if !initialized => {
+                if !audio_pipe_matches_mode(mode, &settings) {
+                    error(
+                        "invalid_protocol",
+                        if mode == Mode::Headless {
+                            "Headless mode requires headlessAudio settings"
+                        } else {
+                            "headlessAudio settings require run --headless"
+                        },
+                    );
+                    return 1;
+                }
                 initialized = true;
                 out.push(Engine::Status {
                     state: Status::Loading,
@@ -445,13 +468,17 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
                     controller.ready(&mut out, &mut actions);
                     controller.hearing(1, &mut out, &mut actions);
                     controller.transcript(1, "Fixture prompt.".into(), &mut out, &mut actions);
-                } else if mode == Mode::Native {
+                } else if matches!(mode, Mode::Native | Mode::Headless) {
                     // Fixture modes never acknowledge: their output stays deterministic.
                     controller.ack_enabled =
                         settings.acknowledgement != Some(protocol::AcknowledgementSetting::Off);
                     #[cfg(feature = "native-audio")]
                     {
-                        backend.audio = Some(audio::Backend::start(*settings, tx.clone()));
+                        backend.audio = Some(audio::Backend::start(
+                            *settings,
+                            mode == Mode::Headless,
+                            tx.clone(),
+                        ));
                     }
                     #[cfg(not(feature = "native-audio"))]
                     {
@@ -571,6 +598,7 @@ fn main() {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match a.as_slice() {
         ["run"] => run(Mode::Native, None),
+        ["run", "--headless"] => run(Mode::Headless, None),
         ["run", "--test-fixture"] => run(Mode::Fixture, None),
         ["run", "--test-fixture-loading"] => run(Mode::LoadingFixture, None),
         ["run", "--test-fixture", "--test-state-dir", dir]
@@ -645,7 +673,7 @@ fn main() {
             0
         }
         _ => {
-            eprintln!("Usage: opencode-converse run | doctor | models install [--json] | models status [--json]\nTest-only: run --test-fixture [--test-state-dir PATH] | run --test-fixture-loading [--test-state-dir PATH] | doctor [--test-state-dir PATH] | doctor --test-only-inference");
+            eprintln!("Usage: opencode-converse run [--headless] | doctor | models install [--json] | models status [--json]\nTest-only: run --test-fixture [--test-state-dir PATH] | run --test-fixture-loading [--test-state-dir PATH] | doctor [--test-state-dir PATH] | doctor --test-only-inference");
             2
         }
     };
@@ -657,6 +685,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audio_pipe_settings_must_match_the_run_mode() {
+        let bare = protocol::Settings::default();
+        let piped = protocol::Settings {
+            headless_audio: Some(protocol::HeadlessAudioSetting {
+                port: 1,
+                token: "0".repeat(64),
+            }),
+            ..Default::default()
+        };
+        assert!(audio_pipe_matches_mode(Mode::Native, &bare));
+        assert!(!audio_pipe_matches_mode(Mode::Native, &piped));
+        assert!(audio_pipe_matches_mode(Mode::Headless, &piped));
+        assert!(!audio_pipe_matches_mode(Mode::Headless, &bare));
+        assert!(audio_pipe_matches_mode(Mode::Fixture, &bare));
+    }
     #[test]
     fn test_only_storage_requires_effective_compiled_debug_assertions() {
         assert!(fixture_allowed(true));

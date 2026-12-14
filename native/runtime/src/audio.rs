@@ -26,9 +26,63 @@ enum Job {
     },
     Finish(u64),
 }
+/// Where playback goes: the local devices, or a remote host's audio pipe.
+#[derive(Clone)]
+enum AudioSink {
+    Device(Arc<ve_audio::AudioIo>),
+    Headless(Arc<ve_audio::HeadlessAudioIo>),
+}
+
+impl AudioSink {
+    fn push_output(&self, samples: &[f32]) -> anyhow::Result<()> {
+        match self {
+            Self::Device(io) => io.push_output(samples),
+            Self::Headless(io) => io.push_output(samples),
+        }
+    }
+    fn finish_output(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Device(io) => io.finish_output(),
+            Self::Headless(io) => io.finish_output(),
+        }
+    }
+    fn flush_output(&self) {
+        match self {
+            Self::Device(io) => io.flush_output(),
+            Self::Headless(io) => io.flush_output(),
+        }
+    }
+    fn set_paused(&self, paused: bool) {
+        match self {
+            Self::Device(io) => io.set_paused(paused),
+            Self::Headless(io) => io.set_paused(paused),
+        }
+    }
+    fn playback_progress(&self) -> ve_audio::PlaybackProgress {
+        match self {
+            Self::Device(io) => io.playback_progress(),
+            Self::Headless(io) => io.playback_progress(),
+        }
+    }
+    fn output_queued_frames(&self) -> usize {
+        match self {
+            Self::Device(io) => io.output_queued_frames(),
+            Self::Headless(io) => io.output_queued_frames(),
+        }
+    }
+    fn failed(&self) -> bool {
+        match self {
+            Self::Device(io) => io.failed(),
+            Self::Headless(io) => io.failed(),
+        }
+    }
+}
+
+const DEVICE_OUT_RATE: u32 = 48_000;
+
 #[derive(Default)]
 struct Playback {
-    audio: Option<Arc<ve_audio::AudioIo>>,
+    audio: Option<AudioSink>,
     generation: crate::generation::Generation,
     /// Voice for jobs queued from now on; `Cancel` resets it to the default.
     voice: String,
@@ -379,7 +433,7 @@ fn endpointing(setting: Option<crate::protocol::EndpointingSetting>) -> turn::En
 }
 
 impl Backend {
-    pub fn start(settings: Settings, events: SyncSender<Input>) -> Self {
+    pub fn start(settings: Settings, headless: bool, events: SyncSender<Input>) -> Self {
         let (jobs, rx) = mpsc::sync_channel::<Job>(crate::MAX_SPEECH_JOBS);
         let playback = Arc::new(Mutex::new(Playback::default()));
         let muted = Arc::new(AtomicBool::new(false));
@@ -401,7 +455,14 @@ impl Backend {
                     &models.turn,
                     endpointing(settings.endpointing),
                 )?;
-                let echo_cancellation = settings.echo_cancellation_enabled();
+                // A headless host cancels echo on its own device.
+                let echo_cancellation = !headless && settings.echo_cancellation_enabled();
+                let out_rate = if headless {
+                    ve_audio::HEADLESS_SAMPLE_RATE
+                } else {
+                    DEVICE_OUT_RATE
+                };
+                let headless_audio = settings.headless_audio.clone();
                 let mut asr = ve_asr::Asr::from_config(ve_asr::AsrConfig {
                     model_dir: models.asr.dir.clone(),
                     n_threads: settings
@@ -413,7 +474,7 @@ impl Backend {
                     dir: models.tts.dir.clone(),
                     voices_dir: Some(models.voices.dir.clone()),
                 })?;
-                let mut resampler = ve_audio::StreamResampler::new(tts.sample_rate(), 48_000)?;
+                let mut resampler = ve_audio::StreamResampler::new(tts.sample_rate(), out_rate)?;
                 let roster = settings
                     .participants
                     .clone()
@@ -470,7 +531,32 @@ impl Backend {
                     echo_cancellation,
                     ..Default::default()
                 };
-                let audio = Arc::new(ve_audio::AudioIo::start(config.clone())?);
+                let audio = if headless {
+                    let pipe = headless_audio.ok_or_else(|| {
+                        anyhow::anyhow!("Headless mode needs the host audio pipe settings")
+                    })?;
+                    let tx = capture_tx.clone();
+                    let epoch = input_epoch.clone();
+                    let muted = mute.clone();
+                    let continuity = capture_continuity.clone();
+                    // Mute discards audio here; the pipe stays open and drained.
+                    AudioSink::Headless(Arc::new(ve_audio::HeadlessAudioIo::connect(
+                        pipe.port,
+                        &pipe.token,
+                        Box::new(move |event| {
+                            if !muted.load(Ordering::Acquire) {
+                                capture_event(
+                                    &tx,
+                                    epoch.load(Ordering::Acquire),
+                                    &continuity,
+                                    event,
+                                );
+                            }
+                        }),
+                    )?))
+                } else {
+                    AudioSink::Device(Arc::new(ve_audio::AudioIo::start(config.clone())?))
+                };
                 let mut playback = state.lock().unwrap();
                 playback.audio = Some(audio.clone());
                 if playback.paused {
@@ -484,68 +570,75 @@ impl Backend {
                 let manager_health = thread_health.clone();
                 let manager_events = events.clone();
                 let manager_continuity = capture_continuity.clone();
-                let echo_reference = audio.echo_reference();
-                std::thread::spawn(move || {
-                    let _health_guard = WorkerHealth(manager_health.clone());
-                    let result = (|| -> anyhow::Result<()> {
-                        let mut capture: Option<ve_audio::Capture> = None;
-                        let mut ready = false;
-                        let mut stream_epoch = 0;
-                        loop {
-                            let generation = manager_epoch.load(Ordering::Acquire);
-                            if generation != stream_epoch {
-                                // Observe even a rapid mute/unmute between manager ticks.
-                                drop(capture.take());
-                                stream_epoch = generation;
+                if let AudioSink::Device(device) = &audio {
+                    let echo_reference = device.echo_reference();
+                    std::thread::spawn(move || {
+                        let _health_guard = WorkerHealth(manager_health.clone());
+                        let result = (|| -> anyhow::Result<()> {
+                            let mut capture: Option<ve_audio::Capture> = None;
+                            let mut ready = false;
+                            let mut stream_epoch = 0;
+                            loop {
+                                let generation = manager_epoch.load(Ordering::Acquire);
+                                if generation != stream_epoch {
+                                    // Observe even a rapid mute/unmute between manager ticks.
+                                    drop(capture.take());
+                                    stream_epoch = generation;
+                                }
+                                capture_ready_before_open(
+                                    &mut ready,
+                                    &manager_events,
+                                    &manager_health,
+                                    || {
+                                        update_capture(
+                                            &mut capture,
+                                            manager_mute.load(Ordering::Acquire),
+                                            || {
+                                                let tx = capture_tx.clone();
+                                                let epoch = manager_epoch.clone();
+                                                let muted = manager_mute.clone();
+                                                let continuity = manager_continuity.clone();
+                                                ve_audio::Capture::start(
+                                                    &config,
+                                                    echo_reference.clone(),
+                                                    Box::new(move |event| {
+                                                        if epoch.load(Ordering::Acquire)
+                                                            == generation
+                                                            && !muted.load(Ordering::Acquire)
+                                                        {
+                                                            capture_event(
+                                                                &tx,
+                                                                generation,
+                                                                &continuity,
+                                                                event,
+                                                            );
+                                                        }
+                                                    }),
+                                                )
+                                            },
+                                        )
+                                    },
+                                )?;
+                                if capture.as_ref().is_some_and(ve_audio::Capture::failed) {
+                                    let detail = capture
+                                        .as_ref()
+                                        .and_then(ve_audio::Capture::failure)
+                                        .unwrap_or_else(|| "the device reported no reason".into());
+                                    anyhow::bail!("Input audio stream failed: {detail}");
+                                }
+                                std::thread::sleep(Duration::from_millis(10));
                             }
-                            capture_ready_before_open(
-                                &mut ready,
-                                &manager_events,
-                                &manager_health,
-                                || {
-                                    update_capture(
-                                        &mut capture,
-                                        manager_mute.load(Ordering::Acquire),
-                                        || {
-                                            let tx = capture_tx.clone();
-                                            let epoch = manager_epoch.clone();
-                                            let muted = manager_mute.clone();
-                                            let continuity = manager_continuity.clone();
-                                            ve_audio::Capture::start(
-                                                &config,
-                                                echo_reference.clone(),
-                                                Box::new(move |event| {
-                                                    if epoch.load(Ordering::Acquire) == generation
-                                                        && !muted.load(Ordering::Acquire)
-                                                    {
-                                                        capture_event(
-                                                            &tx,
-                                                            generation,
-                                                            &continuity,
-                                                            event,
-                                                        );
-                                                    }
-                                                }),
-                                            )
-                                        },
-                                    )
-                                },
-                            )?;
-                            if capture.as_ref().is_some_and(ve_audio::Capture::failed) {
-                                let detail = capture
-                                    .as_ref()
-                                    .and_then(ve_audio::Capture::failure)
-                                    .unwrap_or_else(|| "the device reported no reason".into());
-                                anyhow::bail!("Input audio stream failed: {detail}");
-                            }
-                            std::thread::sleep(Duration::from_millis(10));
+                        })();
+                        if let Err(e) = result {
+                            let _ = manager_events
+                                .try_send(Input::Failure("capture_error", e.to_string()));
                         }
-                    })();
-                    if let Err(e) = result {
-                        let _ =
-                            manager_events.try_send(Input::Failure("capture_error", e.to_string()));
-                    }
-                });
+                    });
+                } else {
+                    // The pipe is already connected and every model is loaded; Ready
+                    // precedes any Hearing because the input worker starts after it.
+                    send(&events, Input::Ready, &thread_health)?;
+                }
                 // Input inference remains independent of TTS so barge-in can cancel synthesis.
                 let input_events = events.clone();
                 let input_state = state.clone();
@@ -707,12 +800,12 @@ impl Backend {
                                     return Ok(());
                                 }
                                 anyhow::ensure!(
-                                    samples.len() <= 48_000 * 28,
+                                    samples.len() <= out_rate as usize * 28,
                                     "Joined audio chunk exceeds the bounded playback buffer"
                                 );
                                 // Bound ahead-of-device audio without dropping audio. Cancellation
                                 // remains immediate while waiting for the hardware queue to drain.
-                                while audio.output_queued_frames() > 48_000 * 2
+                                while audio.output_queued_frames() > out_rate as usize * 2
                                     && !cancel.load(Ordering::Acquire)
                                 {
                                     std::thread::sleep(Duration::from_millis(10));
@@ -759,7 +852,7 @@ impl Backend {
                                 audio.push_output(&samples)?;
                                 // The acknowledgement is not part of the reply: keep it
                                 // out of played/generated progress and heard text.
-                                let ms = samples.len() as u64 * 1000 / 48_000;
+                                let ms = samples.len() as u64 * 1000 / u64::from(out_rate);
                                 state.base.played_ms += ms;
                                 state.base.generated_ms += ms;
                             }
