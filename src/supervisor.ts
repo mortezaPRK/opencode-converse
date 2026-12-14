@@ -12,11 +12,13 @@ import {
   nonempty,
   object,
   parseModelRef,
+  parseRealtimeBridgeConfig,
   parseRuntimeConfig,
   PLUGIN_OPTION_KEYS,
   resolveRoster,
   type Participant,
   type ModelRef,
+  type RealtimeBridgeConfig,
   type RuntimeConfig,
 } from "./config.js";
 import { WORKER_UPDATE_MARKER } from "./rpc.js";
@@ -58,17 +60,20 @@ export function participantPrompt(
 export interface ServerOptions {
   supervisorModel?: ModelRef;
   workerModel?: ModelRef;
+  realtimeBridge?: RealtimeBridgeConfig;
   runtime: RuntimeConfig;
 }
 
 export function parseOptions(value: unknown): ServerOptions {
   const input = object(value);
   keys(input, PLUGIN_OPTION_KEYS);
+  const realtimeBridge = parseRealtimeBridgeConfig(input.realtimeBridge);
   return {
     ...(input.supervisorModel === undefined
       ? {}
       : { supervisorModel: parseModelRef(input.supervisorModel) }),
     ...(input.workerModel === undefined ? {} : { workerModel: parseModelRef(input.workerModel) }),
+    ...(realtimeBridge === undefined ? {} : { realtimeBridge }),
     runtime: parseRuntimeConfig(input),
   };
 }

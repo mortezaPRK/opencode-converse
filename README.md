@@ -215,6 +215,13 @@ conversation explicitly; user prompts are not automatically replayed.
 Long replies are shortened for speech; the full response remains available in
 the supervisor session.
 
+## OpenCode iOS app
+
+Converse can also serve as OpenCode's Realtime Voice Provider, so the official
+OpenCode iOS app can start a voice session that runs on your Mac. This is opt-in
+through the `realtimeBridge` option, exposed over Tailscale (`tailscale serve`) or
+OpenTunnel. See [remote voice and the iOS app](docs/configuration.md#remote-voice--opencode-ios-app-realtimebridge).
+
 ## Configuration
 
 Converse is configured through plugin options. `supervisorModel` and

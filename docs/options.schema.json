@@ -18,6 +18,29 @@
       "$ref": "#/$defs/model",
       "description": "Required before starting a conversation. Model used by the hidden Converse worker agent."
     },
+    "realtimeBridge": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Enable a local OpenAI Realtime-compatible HTTP and WebSocket server.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "host": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9.-]+|[A-Fa-f0-9:.]*:[A-Fa-f0-9:.]*(?:%[A-Za-z0-9._~-]+)?)$",
+          "default": "127.0.0.1"
+        },
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 8765 },
+        "publicBaseURL": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\s\\\\]+(?:/[^?#\\s\\\\]*)?$",
+          "description": "OpenCode-facing HTTP or HTTPS API base URL, including /v1. Required when the bridge is enabled."
+        },
+        "auth": { "enum": ["ephemeral", "none"], "default": "ephemeral" }
+      },
+      "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+      "then": { "required": ["publicBaseURL"] }
+    },
     "asrThreads": {
       "type": "integer",
       "minimum": 1,
