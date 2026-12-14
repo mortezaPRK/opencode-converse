@@ -1,8 +1,12 @@
 # OpenCode Converse
 
-A local voice supervisor for OpenCode. Talk to a dedicated supervisor, delegate
-work to sessions, and hear progress while keeping speech processing on your
-machine.
+Local, offline voice mode for OpenCode — talk to your coding agent, hear it
+reply, no cloud, no API keys. Talk to a dedicated supervisor, delegate work to
+sessions, and hear progress while keeping speech processing on your machine.
+
+> **Unofficial project.** This is an independent, community-built plugin and is
+> not affiliated with, endorsed by, or maintained by the OpenCode team
+> (anomalyco) or opencode.ai.
 
 Tested with the OpenCode terminal and Desktop on macOS with Apple silicon.
 Engines for Linux x64 and Windows x64 are built and published with each release
