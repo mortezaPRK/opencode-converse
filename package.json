@@ -1,7 +1,21 @@
 {
   "name": "@mortz.prk/opencode-converse",
   "version": "0.1.1",
-  "description": "A local, Rust-powered live voice supervisor for OpenCode.",
+  "description": "Local, offline voice mode for OpenCode — talk to your coding agent, hear it reply, no cloud, no API keys. Unofficial, community-built plugin (not affiliated with OpenCode/anomalyco).",
+  "keywords": [
+    "local",
+    "offline",
+    "opencode",
+    "opencode-plugin",
+    "privacy",
+    "realtime-voice",
+    "rust",
+    "speech-to-text",
+    "text-to-speech",
+    "voice",
+    "voice-assistant",
+    "voice-mode"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
