@@ -193,10 +193,22 @@ test("oversized output lines are rejected without buffering them", { skip }, asy
 test("an installer that goes silent is killed by the idle timeout", { skip }, async (t) => {
   const f = await fake({
     status: missingStatus,
-    install: `fs.writeFileSync(marker, String(process.pid)); setInterval(() => {}, 1000);`,
+    install: `fs.writeFileSync(marker, String(process.pid)); out({type:"waiting"}); setInterval(() => {}, 1000);`,
   });
   t.after(() => rm(f.dir, { recursive: true, force: true }));
-  await assert.rejects(ensureModels({ executable: f.exe, idleTimeoutMs: 200 }), /no output for/);
+  // Start the idle countdown after the child has actually written its PID.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await assert.rejects(
+    ensureModels({
+      executable: f.exe,
+      idleTimeoutMs: 200,
+      signal: AbortSignal.timeout(5_000),
+      onProgress: (text) => {
+        if (text.startsWith("Waiting for another window")) t.mock.timers.tick(200);
+      },
+    }),
+    /no output for/,
+  );
   assert.equal(alive(Number(await readFile(f.marker, "utf8"))), false);
 });
 

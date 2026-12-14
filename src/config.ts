@@ -1,3 +1,4 @@
+import { isIPv6 } from "node:net";
 import { posix, win32 } from "node:path";
 
 /** OpenCode model reference accepted by plugin options and RPC payloads. */
@@ -19,6 +20,16 @@ export interface RuntimeConfig {
   readonly acknowledgement?: Acknowledgement;
   readonly echoCancellation?: EchoCancellation;
   readonly agentChat?: AgentChat;
+}
+
+export type RealtimeAuth = "ephemeral" | "none";
+
+export interface RealtimeBridgeConfig {
+  readonly enabled: boolean;
+  readonly host: string;
+  readonly port: number;
+  readonly publicBaseURL?: string;
+  readonly auth: RealtimeAuth;
 }
 
 /** Voices shipped with the engine, in assignment order for agents that name none. */
@@ -65,6 +76,7 @@ export const PLUGIN_OPTION_KEYS = [
   "$schema",
   "supervisorModel",
   "workerModel",
+  "realtimeBridge",
   "asrThreads",
   "ttsThreads",
   "endpointing",
@@ -98,6 +110,34 @@ export function keys(value: Record<string, unknown>, allowed: readonly string[])
 export function nonempty(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) throw new Error("Expected a nonempty string");
   return value;
+}
+
+export function parseRealtimeBridgeConfig(value: unknown): RealtimeBridgeConfig | undefined {
+  if (value === undefined) return undefined;
+  const input = object(value);
+  keys(input, ["enabled", "host", "port", "publicBaseURL", "auth"]);
+  const { enabled = false, host = "127.0.0.1", port = 8765, auth = "ephemeral" } = input;
+  if (typeof enabled !== "boolean") throw new Error("realtimeBridge.enabled must be a boolean");
+  if (typeof host !== "string" || (!/^[A-Za-z0-9.-]+$/u.test(host) && !isIPv6(host)))
+    throw new Error("realtimeBridge.host must be a hostname or IP address");
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535)
+    throw new Error("realtimeBridge.port must be an integer between 0 and 65535");
+  if (auth !== "ephemeral" && auth !== "none")
+    throw new Error('realtimeBridge.auth must be "ephemeral" or "none"');
+  let publicBaseURL: string | undefined;
+  if (enabled || input.publicBaseURL !== undefined) {
+    try {
+      const value = nonempty(input.publicBaseURL);
+      if (!/^https?:\/\/[^/?#@\s\\]+(?:\/[^?#\s\\]*)?$/iu.test(value))
+        throw new Error("Invalid API base URL");
+      publicBaseURL = new URL(value).href.replace(/\/+$/u, "");
+    } catch {
+      throw new Error(
+        "realtimeBridge.publicBaseURL must be an HTTP or HTTPS URL without credentials, query, or fragment",
+      );
+    }
+  }
+  return { enabled, host, port, auth, ...(publicBaseURL === undefined ? {} : { publicBaseURL }) };
 }
 
 export function isAbsolutePath(value: string, platform: string): boolean {

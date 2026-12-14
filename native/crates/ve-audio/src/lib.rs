@@ -1,8 +1,13 @@
 //! Full-duplex device I/O at native device rates, with off-callback resampling.
 mod echo;
+mod headless;
 mod io;
 mod resample;
 pub use echo::{EchoCanceller, EchoReference, AEC_FRAME, AEC_RATE};
+pub use headless::{
+    HeadlessAudioIo, CAPTURE_BLOCK_FRAMES, CAPTURE_TARGET_RATE, HEADLESS_SAMPLE_RATE,
+    MAX_AUDIO_FRAME_BYTES,
+};
 pub use io::{AudioIo, Capture, CaptureEvent, PlaybackProgress};
 pub use resample::StreamResampler;
 

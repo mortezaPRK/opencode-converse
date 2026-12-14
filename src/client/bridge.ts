@@ -10,6 +10,7 @@ import {
   type OpenCodeClient,
   type OpenCodeEvent,
 } from "@opencode/client";
+import type { RpcClient, SubscribeOptions } from "@opencode/client/promise/api";
 import { Converse, WORKER_UPDATE_MARKER } from "../rpc.js";
 import { resolveRoster, type Participant, type RuntimeConfig } from "../config.js";
 import type { EngineMessage, HostMessage, LocalSettings, VoiceStatus } from "../protocol.js";
@@ -70,8 +71,20 @@ export interface Snapshot {
   /** Engine and speech-model download progress while starting, e.g. "Downloading speech models 120/210 MB". */
   progress?: string;
 }
+export interface BridgeClient {
+  rpc(definition: typeof Converse): Omit<RpcClient<typeof Converse>, "events">;
+  event: {
+    subscribe(options: SubscribeOptions<(typeof eventTypes)[number]>): AsyncIterable<OpenCodeEvent>;
+  };
+  session: Pick<OpenCodeClient["session"], "prompt" | "interrupt"> & {
+    inbox?: Pick<OpenCodeClient["session"]["inbox"], "cancel">;
+  };
+  /** Only remote clients need plugin discovery and an SSE handshake. */
+  plugin?: Pick<OpenCodeClient["plugin"], "list">;
+}
+
 export interface BridgeOptions {
-  client: OpenCodeClient;
+  client: BridgeClient;
   target: Target;
   settings: LocalSettings;
   /** Local package root that holds the pinned engine manifest. */
@@ -81,6 +94,8 @@ export interface BridgeOptions {
   onChange(snapshot: Snapshot): void;
   onError(error: Error): void;
   runtime?: (options: RuntimeOptions) => Runtime;
+  /** Configure and observe the default runtime without bypassing engine/model installation. */
+  wrapRuntime?: (start: (options: RuntimeOptions) => Runtime, options: RuntimeOptions) => Runtime;
 }
 interface Lane {
   readonly participant: Participant;
@@ -938,10 +953,16 @@ export function createBridge(options: BridgeOptions) {
       };
       if (!turn.delivered) {
         try {
-          await client.session.inbox.cancel(
-            { sessionID: lane.sessionID, inboxID: turn.inboxID },
-            requestOptions(),
-          );
+          if (client.session.inbox) {
+            await client.session.inbox.cancel(
+              { sessionID: lane.sessionID, inboxID: turn.inboxID },
+              requestOptions(),
+            );
+          } else {
+            // Plugin API 2.3.0 lacks inbox.cancel. Wait for delivery so we can
+            // interrupt this exact execution and never cancel a different owner.
+            await waitForConfirmation(turn.deliveryDone, "Converse inbox delivery timed out");
+          }
         } catch (error) {
           // Delivery can win the race with cancellation of a queued inbox item.
           if (!turn.delivered) {
@@ -1076,12 +1097,14 @@ export function createBridge(options: BridgeOptions) {
       status = "loading";
       changed();
       try {
-        const hello = await waitForConverse(
-          client,
-          target.directory,
-          (signal) => rpc.hello(undefined, { ...request, signal }),
-          abort.signal,
-        );
+        const hello = client.plugin
+          ? await waitForConverse(
+              client.plugin,
+              target.directory,
+              (signal) => rpc.hello(undefined, { ...request, signal }),
+              abort.signal,
+            )
+          : await rpc.hello(undefined, { ...request, signal: abort.signal });
         if (hello.protocol !== 4) throw new Error("Converse server protocol mismatch");
         if (closed) return;
         const result = await rpc.start(undefined, {
@@ -1110,6 +1133,7 @@ export function createBridge(options: BridgeOptions) {
         }
         changed();
         void consume();
+        if (!client.plugin) resolveStream();
         const deadline = setTimeout(
           () => rejectStream(new Error("Converse server event stream handshake timed out")),
           10_000,
@@ -1140,13 +1164,17 @@ export function createBridge(options: BridgeOptions) {
           }
         }
         if (closed) return;
-        runtime = (options.runtime ?? startRuntime)({
+        const runtimeOptions: RuntimeOptions = {
           settings: options.settings,
           ...(executable ? { executable } : {}),
           ...(runtimeConfig ? { runtime: runtimeConfig } : {}),
           onMessage,
           onError: fail,
-        });
+        };
+        const spawnRuntime = options.runtime ?? startRuntime;
+        runtime = options.wrapRuntime
+          ? options.wrapRuntime(spawnRuntime, runtimeOptions)
+          : spawnRuntime(runtimeOptions);
         if (closed) {
           await runtime.stop();
           return;

@@ -13,12 +13,18 @@ export type VoiceStatus =
 export type { Participant } from "./config.js";
 import type { AgentChat, Participant } from "./config.js";
 
+export interface HeadlessAudioSettings {
+  port: number;
+  token: string;
+}
+
 /** Local host preferences sent over stdio. Server credentials never appear here. */
 export interface LocalSettings {
   /** The conversation's fixed roster; absent means one agent speaking the default voice. */
   participants?: readonly Participant[];
   inputDevice?: string;
   outputDevice?: string;
+  headlessAudio?: HeadlessAudioSettings;
   asrThreads?: number;
   ttsThreads?: number;
   endpointing?: Endpointing;
