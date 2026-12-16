@@ -195,8 +195,13 @@ Ask the supervisor to delegate a task, inspect a session it follows, steer it, o
 interrupt it. Say "start a plan session about X" and it creates a new session with
 that visible OpenCode agent (`converse_list_agents`); without one, the hidden
 `converse-worker` agent is used. An existing session's agent is never changed.
-To talk to an existing session, run `/converse-attach` while viewing it, or ask
-the supervisor to attach one from `converse_list_sessions`. Sessions in any known
+Starting a conversation follows the session you start it from automatically, with
+no second step and without the supervisor saying anything about it. To talk to
+another existing session, run `/converse-attach` while viewing it (it starts
+the conversation first if none is running), or ask the supervisor to follow one
+from `converse_list_sessions`: it attaches as soon as the session is clearly
+identified, without asking you to confirm. Following a session never approves a
+permission request or any tool; those stay yours, on screen. Sessions in any known
 project or worktree on the same server can be attached (announcements name the
 project, since questions and permissions are answered in OpenCode there), never
 supervisor sessions, archived sessions, or sessions another active conversation,
@@ -212,6 +217,12 @@ earlier versions marked with `converse:worker` metadata are not treated as
 followed. The supervisor reports updates for followed sessions while you are
 listening. Questions are announced and, like permission requests (not announced), are answered on screen. If a server connection drops, start a new
 conversation explicitly; user prompts are not automatically replayed.
+Only one voice conversation can run at a time on a machine, across the terminal,
+Desktop and Rune. Starting a second one fails immediately with "Converse is already
+running" rather than creating an agent that cannot attach. Each conversation keeps
+a short renewable lease on the server; if a client crashes, its follows are
+released within about a minute (or at once when the same machine starts again),
+and no running session is interrupted.
 Long replies are shortened for speech; the full response remains available in
 the supervisor session.
 
@@ -219,12 +230,6 @@ the supervisor session.
 
 Converse is configured through plugin options. `supervisorModel` and
 `workerModel` are required; there is no implicit fallback to the composer
-Only one voice conversation can run at a time on a machine, across the terminal,
-Desktop and Rune. Starting a second one fails immediately with "Converse is already
-running" rather than creating an agent that cannot attach. Each conversation keeps
-a short renewable lease on the server; if a client crashes, its follows are
-released within about a minute (or at once when the same machine starts again),
-and no running session is interrupted.
 selection or to an OpenCode-provided agent. Each accepts `"provider/model"`,
 `"provider/model#variant"`, or the object form
 `{ "providerID": "…", "id": "…", "variant": "…" }`.

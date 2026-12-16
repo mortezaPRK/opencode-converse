@@ -69,8 +69,15 @@ export default Plugin.define({
         throw new Error(
           "Open a session on the desired server and location before starting Converse",
         );
+      // The conversation follows the session it is started from without a second step. The
+      // supervisor's own session is never offered as a target.
+      const own = audio.state()?.sessionID;
       await audio.start(
-        { serverID: session.server.id, directory: session.directory },
+        {
+          serverID: session.server.id,
+          directory: session.directory,
+          ...(session.id !== own ? { sessionID: session.id } : {}),
+        },
         { signal: ctx.signal },
       );
     };
@@ -84,7 +91,7 @@ export default Plugin.define({
           throw new Error("This is the Converse supervisor session");
         if (live.serverID !== session.server.id)
           throw new Error("Stop Converse and start it from a session on this server");
-      } else await start();
+      } else return start();
       await audio.attach({ sessionID: session.id }, { signal: ctx.signal });
     };
     const detachCurrent = async () => {

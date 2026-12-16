@@ -95,7 +95,8 @@ export default Plugin.define({
           hello: async () => ({ protocol: RPC_PROTOCOL, packageRoot: PACKAGE_ROOT }),
           start: async (input) => supervisor.start(input?.participant, input?.client),
           stop: async (input) => supervisor.stop(input.sessionID),
-          attach: async (input) => supervisor.attachForUser(input.supervisorID, input.sessionID),
+          attach: async (input) =>
+            supervisor.attachForUser(input.supervisorID, input.sessionID, input.silent === true),
           renew: async (input) => supervisor.renew(input.supervisorID),
           detach: async (input) => supervisor.detachForUser(input.supervisorID, input.sessionID),
           turn: async (input) => supervisor.setTurnOrigin(input.supervisorID, input.origin),

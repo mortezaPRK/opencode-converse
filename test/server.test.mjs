@@ -1940,6 +1940,11 @@ test("RPC has the fixed typed shape and validates unknown fields", async () => {
   const renew = Converse.methods.renew.input["~standard"];
   assert.deepEqual(await renew.validate({ supervisorID: "s" }), { value: { supervisorID: "s" } });
   assert.ok((await renew.validate({ supervisorID: "s", extra: 1 })).issues);
+  const attach = Converse.methods.attach.input["~standard"];
+  assert.deepEqual(await attach.validate({ supervisorID: "s", sessionID: "t", silent: true }), {
+    value: { supervisorID: "s", sessionID: "t", silent: true },
+  });
+  assert.ok((await attach.validate({ supervisorID: "s", sessionID: "t", silent: "yes" })).issues);
   const idle = Converse.methods.idle.input["~standard"];
   assert.deepEqual(await idle.validate({ supervisorID: "s", idle: true }), {
     value: { supervisorID: "s", idle: true },
@@ -3917,4 +3922,50 @@ test("stopping a supervisor removes its lease and conversation record", async ()
   assert.deepEqual(f.storage.get(`conversations/${client}`).sessions, [grace.sessionID]);
   await f.service.stop(grace.sessionID);
   assert.equal(f.storage.has(`conversations/${client}`), false);
+});
+
+test("a silent attach follows the starting session without speaking, and skips what it cannot follow", async () => {
+  const f = fixture();
+  const { sessionID } = await f.service.start();
+  const mine = await f.ctx.session.create({ agent: "build", title: "Started from here" });
+  await f.service.attachForUser(sessionID, mine.id, true);
+  assert.equal(f.storage.get(`workers/${mine.id}`).supervisorID, sessionID);
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.notices[0].resume, false, "the supervisor learns of it but says nothing");
+  assert.match(f.notices[0].text, /followed automatically/);
+  assert.equal(f.prompts.length, 0, "nothing is sent to the session itself");
+  // The user attaching a session by hand still has the supervisor say so.
+  const other = await f.ctx.session.create({ agent: "build" });
+  await f.service.attachForUser(sessionID, other.id);
+  assert.equal(f.notices.at(-1).resume, true);
+  // The supervisor's own session and archived ones are skipped without an error.
+  const archived = await f.ctx.session.create({ agent: "build", time: { archived: 1 } });
+  const before = f.notices.length;
+  await f.service.attachForUser(sessionID, sessionID, true);
+  await f.service.attachForUser(sessionID, archived.id, true);
+  assert.equal(f.notices.length, before);
+  assert.equal(f.storage.has(`workers/${archived.id}`), false);
+  // Attaching twice is harmless.
+  await f.service.attachForUser(sessionID, mine.id, true);
+  assert.equal(f.storage.get(`workers/${mine.id}`).supervisorID, sessionID);
+});
+
+test("a silent attach still refuses a session a live conversation follows", async () => {
+  const f = fixture();
+  const other = otherLocation(f, "/second");
+  const a = await f.service.start();
+  const b = await other.start();
+  const shared = await f.ctx.session.create({ location: { directory: "/third" } });
+  await f.service.attachForUser(a.sessionID, shared.id, true);
+  await assert.rejects(
+    other.attachForUser(b.sessionID, shared.id, true),
+    /already followed by another active Converse conversation/,
+  );
+});
+
+test("the supervisor is told to attach on request and that the starting session is already followed", async () => {
+  const { SUPERVISOR_PROMPT } = await import("../dist/supervisor.js");
+  assert.match(SUPERVISOR_PROMPT, /attached for you automatically/);
+  assert.match(SUPERVISOR_PROMPT, /without asking for confirmation/);
+  assert.match(SUPERVISOR_PROMPT, /never approve, reject, or bypass a permission request/);
 });

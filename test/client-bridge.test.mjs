@@ -28,9 +28,11 @@ function setup({
   onChange,
   connected = true,
   directory = "/chosen",
+  sessionID,
   state,
   renewMs,
   lockBeatMs,
+  attach,
   renew,
 } = {}) {
   let runtimeOptions;
@@ -115,6 +117,7 @@ function setup({
         },
         attach: async (...args) => {
           calls.push(["attach", ...args]);
+          return attach?.(...args);
         },
         renew: async (...args) => {
           calls.push(["renew", ...args]);
@@ -160,7 +163,7 @@ function setup({
       },
     },
   };
-  const target = { serverID: "remote-server", directory };
+  const target = { serverID: "remote-server", directory, ...(sessionID ? { sessionID } : {}) };
   let stopped = 0;
   const bridge = createBridge({
     client,
@@ -2399,6 +2402,43 @@ async function isolatedState(t) {
   t.after(() => rm(home, { recursive: true, force: true }));
   return { platform: "linux", home, env: {} };
 }
+
+test("the session a conversation starts from is followed silently once voice is ready", async (t) => {
+  const s = setup({ sessionID: "viewed", state: await isolatedState(t) });
+  await s.bridge.start();
+  const attach = s.calls.find(([type]) => type === "attach");
+  assert.deepEqual(attach[1], { supervisorID: "session", sessionID: "viewed", silent: true });
+  assert.deepEqual(attach[2].location, { directory: "/chosen" });
+  assert.equal(s.errors.length, 0);
+  await s.bridge.stop();
+});
+
+test("a conversation started without a session follows nothing, and never its own", async (t) => {
+  const none = setup({ state: await isolatedState(t) });
+  await none.bridge.start();
+  assert.equal(none.calls.filter(([type]) => type === "attach").length, 0);
+  await none.bridge.stop();
+
+  const own = setup({ sessionID: "session", state: await isolatedState(t) });
+  await own.bridge.start();
+  assert.equal(own.calls.filter(([type]) => type === "attach").length, 0);
+  await own.bridge.stop();
+});
+
+test("failing to follow the starting session is reported without ending the conversation", async (t) => {
+  const s = setup({
+    sessionID: "viewed",
+    state: await isolatedState(t),
+    attach: async () => {
+      throw new Error("another conversation follows it");
+    },
+  });
+  await s.bridge.start();
+  assert.match(s.errors[0].message, /could not follow the session it was started from/);
+  assert.match(s.errors[0].message, /another conversation follows it/);
+  assert.notEqual(s.bridge.snapshot().status, "off");
+  await s.bridge.stop();
+});
 
 test("a second conversation on the same machine is refused before it creates anything", async (t) => {
   const state = await isolatedState(t);

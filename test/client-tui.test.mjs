@@ -8,7 +8,7 @@ import { cleanupFixture } from "./client-cleanup-fixture.mjs";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup({ fixture, options } = {}) {
+function setup({ fixture, options, route = { type: "home" } } = {}) {
   const bridges = [];
   const errors = [];
   let commands;
@@ -28,6 +28,7 @@ function setup({ fixture, options } = {}) {
       },
     },
     ui: {
+      router: { current: () => route, navigate: () => {} },
       model: { current: () => undefined },
       toast: { show: (value) => errors.push(value) },
       slot: (slot) => {

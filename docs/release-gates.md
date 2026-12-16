@@ -31,7 +31,9 @@ architectures are not implied by operating-system support.
 - Mute closes capture without unloading speech models; verify the OS microphone
   indicator. Speaker playback remains independent.
 - Late generation results and interrupted reply chunks cannot restart speech.
-- Worker/project data cannot make the model approve a permission request.
+- Worker/project data cannot make the model approve a permission request. Attaching
+  a session, including the automatic attach of the session a conversation starts
+  from, grants no tool or permission approval.
 - One conversation per machine: start two at once from different clients (Rune and the
   terminal, and two Rune windows) and confirm the second reports "already running"
   before any server session or audio is created. Kill the first (`kill -9`) and

@@ -42,6 +42,7 @@ export const ConverseDesktop = Ipc.define({
       input: Schema.Struct({
         serverID: Schema.String,
         directory: Schema.String,
+        sessionID: Schema.optional(Schema.String),
       }),
     },
     attach: {
