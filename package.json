@@ -7,15 +7,21 @@
     "type": "git",
     "url": "git+https://github.com/mortezaPRK/opencode-converse.git"
   },
+  "bin": {
+    "opencode-converse": "./dist/cli.js"
+  },
   "files": [
     "dist",
+    "rune",
     "LICENSE",
     "THIRD_PARTY.md",
     "docs/configuration.md",
     "docs/options.schema.json",
     "docs/release-gates.md",
+    "docs/rune.md",
     "assets/models.json",
     "assets/engines.json",
+    "assets/notices",
     "native/THIRD_PARTY.md"
   ],
   "type": "module",

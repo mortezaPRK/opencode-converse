@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import plugin from "../dist/index.js";
+import { createServer } from "../dist/index.js";
 import { Converse, WORKER_UPDATE_MARKER } from "../dist/rpc.js";
 import {
   AGENT,
@@ -23,6 +23,9 @@ function eagerIdle(service, sessions) {
   };
   return service;
 }
+
+/** Tests never write to a real OpenCode (Rune) profile. */
+const plugin = createServer({ installRune: () => [] });
 
 function fixture(directory = "/project") {
   const sessions = new Map();

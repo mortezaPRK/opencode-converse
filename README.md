@@ -8,7 +8,9 @@ Tested with the OpenCode terminal and Desktop on macOS with Apple silicon.
 Engines for Linux x64 and Windows x64 are built and published with each release
 but have not been tested on real devices.
 
-The current SDK target is OpenCode **2.3.0**.
+The current SDK target is OpenCode **2.3.0**. OpenCode (Rune) uses a separate
+[native adapter](docs/rune.md); the server plugin installs it into Rune automatically,
+and `npx @mortz.prk/opencode-converse rune install` repairs it by hand.
 
 ## Install
 

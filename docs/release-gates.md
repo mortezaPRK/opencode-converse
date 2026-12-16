@@ -41,6 +41,12 @@ architectures are not implied by operating-system support.
 - Lease: leave a conversation idle for several minutes and confirm its followed
   sessions stay followed; suspend the machine, resume, and confirm the conversation
   either carries on or reports that it was taken over.
+- Rune install: from the packed npm tarball, in a clean directory, install the server
+  plugin and run `opencode-converse rune install`; confirm the folder is a complete
+  replacement (an extra file is removed), Rune shows its Enable prompt, voice starts
+  from a real microphone, and the floating window opens, stays on top, hides on close,
+  and ends voice only on Stop. Repeat after an upgrade and confirm the prompt returns.
+- Rune on a machine with Node.js missing or older than 22 reports a clear message.
 - Permission requests are never announced; pending ones stay readable through `converse_session_status`. Questions (`form.created`) from followed sessions are announced once, bounded, and never answered by tools.
 - Engine and speech-model paths are fixed under the app state folder. No plugin
   option or environment variable can redirect them. This version's engine is downloaded

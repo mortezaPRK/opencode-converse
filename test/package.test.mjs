@@ -14,6 +14,15 @@ test("the published package exposes the three host parts and RPC contract", asyn
     assert.ok((await stat(new URL(file, root))).isFile());
   }
   assert.ok(!pkg.files.includes("native"));
+  // The Rune adapter ships as a folder plus the `opencode-converse` command that installs it.
+  assert.ok(pkg.files.includes("rune"));
+  assert.equal(pkg.bin["opencode-converse"], "./dist/cli.js");
+  assert.ok(pkg.files.includes("assets/notices"));
+  assert.ok(!pkg.files.includes("scripts/stage-rune.mjs"));
+  assert.ok(!pkg.scripts["rune:stage"]);
+  assert.ok((await stat(new URL("dist/cli.js", root))).isFile());
+  assert.ok((await stat(new URL("dist/rune-bridge/bridge-host.mjs", root))).isFile());
+  assert.ok((await stat(new URL("dist/rune-bridge/bridge-licenses.md", root))).isFile());
   assert.ok(!pkg.scripts.postinstall);
   assert.ok(!pkg.files.some((file) => file.startsWith("assets/bin")));
   assert.ok(!pkg.scripts.prepack.includes("stage"));
