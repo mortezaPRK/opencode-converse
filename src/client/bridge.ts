@@ -22,6 +22,11 @@ import { waitForConverse } from "./readiness.js";
 export interface Target {
   readonly serverID: string;
   readonly directory: string;
+  /**
+   * The session the conversation is started from. It is attached automatically once the
+   * supervisor is ready; it is never retargeted afterwards.
+   */
+  readonly sessionID?: string;
 }
 /** What was heard of a reply the user cut off. Display only; the agent never sees it. */
 export interface Interruption {
@@ -1205,6 +1210,23 @@ export function createBridge(options: BridgeOptions) {
         runtimeReady = true;
         syncIdle();
         if (paused) send({ type: "pause", on: true });
+        // The session the user started from is followed without a second step. Failure here is
+        // reported but never ends an otherwise healthy conversation.
+        if (target.sessionID && target.sessionID !== lanes[0]!.sessionID)
+          await rpc
+            .attach(
+              { supervisorID: lanes[0]!.sessionID!, sessionID: target.sessionID, silent: true },
+              { ...request, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]) },
+            )
+            .catch((error: unknown) => {
+              if (!closed)
+                options.onError(
+                  new Error(
+                    `Converse could not follow the session it was started from: ${error instanceof Error ? error.message : String(error)}`,
+                    { cause: error },
+                  ),
+                );
+            });
       } catch (error) {
         fail(error);
         await stop().catch(() => {});
