@@ -223,6 +223,12 @@ the supervisor session.
 
 Converse is configured through plugin options. `supervisorModel` and
 `workerModel` are required; there is no implicit fallback to the composer
+Only one voice conversation can run at a time on a machine, across the terminal,
+Desktop and Rune. Starting a second one fails immediately with "Converse is already
+running" rather than creating an agent that cannot attach. Each conversation keeps
+a short renewable lease on the server; if a client crashes, its follows are
+released within about a minute (or at once when the same machine starts again),
+and no running session is interrupted.
 selection or to an OpenCode-provided agent. Each accepts `"provider/model"`,
 `"provider/model#variant"`, or the object form
 `{ "providerID": "…", "id": "…", "variant": "…" }`.

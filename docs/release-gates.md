@@ -32,6 +32,13 @@ architectures are not implied by operating-system support.
   indicator. Speaker playback remains independent.
 - Late generation results and interrupted reply chunks cannot restart speech.
 - Worker/project data cannot make the model approve a permission request.
+- One conversation per machine: start two at once from different clients (Rune and the
+  terminal, and two Rune windows) and confirm the second reports "already running"
+  before any server session or audio is created. Kill the first (`kill -9`) and
+  confirm the next start succeeds, without interrupting any followed session.
+- Lease: leave a conversation idle for several minutes and confirm its followed
+  sessions stay followed; suspend the machine, resume, and confirm the conversation
+  either carries on or reports that it was taken over.
 - Permission requests are never announced; pending ones stay readable through `converse_session_status`. Questions (`form.created`) from followed sessions are announced once, bounded, and never answered by tools.
 - Engine and speech-model paths are fixed under the app state folder. No plugin
   option or environment variable can redirect them. This version's engine is downloaded
