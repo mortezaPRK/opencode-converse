@@ -39,7 +39,7 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && node scripts/build-rune-bridge.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src test",
     "fmt": "oxfmt --check .",
