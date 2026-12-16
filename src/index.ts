@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Plugin } from "@opencode/plugin";
-import { Converse } from "./rpc.js";
+import { Converse, RPC_PROTOCOL } from "./rpc.js";
 import {
   AGENT,
   Supervisor,
@@ -92,10 +92,11 @@ export default Plugin.define({
       );
       registrations.push(
         await ctx.rpc.register(Converse, {
-          hello: async () => ({ protocol: 4 as const, packageRoot: PACKAGE_ROOT }),
-          start: async (input) => supervisor.start(input?.participant),
+          hello: async () => ({ protocol: RPC_PROTOCOL, packageRoot: PACKAGE_ROOT }),
+          start: async (input) => supervisor.start(input?.participant, input?.client),
           stop: async (input) => supervisor.stop(input.sessionID),
           attach: async (input) => supervisor.attachForUser(input.supervisorID, input.sessionID),
+          renew: async (input) => supervisor.renew(input.supervisorID),
           detach: async (input) => supervisor.detachForUser(input.supervisorID, input.sessionID),
           turn: async (input) => supervisor.setTurnOrigin(input.supervisorID, input.origin),
           idle: async (input) => supervisor.setIdle(input.supervisorID, input.idle),

@@ -1932,10 +1932,14 @@ test("RPC has the fixed typed shape and validates unknown fields", async () => {
     "start",
     "stop",
     "attach",
+    "renew",
     "turn",
     "idle",
     "detach",
   ]);
+  const renew = Converse.methods.renew.input["~standard"];
+  assert.deepEqual(await renew.validate({ supervisorID: "s" }), { value: { supervisorID: "s" } });
+  assert.ok((await renew.validate({ supervisorID: "s", extra: 1 })).issues);
   const idle = Converse.methods.idle.input["~standard"];
   assert.deepEqual(await idle.validate({ supervisorID: "s", idle: true }), {
     value: { supervisorID: "s", idle: true },
@@ -1949,13 +1953,18 @@ test("RPC has the fixed typed shape and validates unknown fields", async () => {
   assert.ok((await turn.validate({ supervisorID: "s", origin: "root" })).issues);
   assert.ok((await turn.validate({ supervisorID: "s", origin: "user", extra: 1 })).issues);
   const hello = Converse.methods.hello.output["~standard"];
-  assert.deepEqual(await hello.validate({ protocol: 4, packageRoot: "/pkg" }), {
-    value: { protocol: 4, packageRoot: "/pkg" },
+  assert.deepEqual(await hello.validate({ protocol: 5, packageRoot: "/pkg" }), {
+    value: { protocol: 5, packageRoot: "/pkg" },
   });
-  assert.ok((await hello.validate({ protocol: 4, extra: true })).issues);
+  assert.ok((await hello.validate({ protocol: 5, extra: true })).issues);
   const input = Converse.methods.start.input["~standard"];
   assert.deepEqual(await input.validate(undefined), { value: undefined });
   assert.ok((await input.validate({ model: { providerID: "p", id: "m" } })).issues);
+  assert.deepEqual(await input.validate({ participant: "a2", client: "client-0001" }), {
+    value: { participant: "a2", client: "client-0001" },
+  });
+  assert.ok((await input.validate({ client: "has spaces" })).issues);
+  assert.ok((await input.validate({ client: "short" })).issues);
   assert.deepEqual(
     await Converse.methods.start.output["~standard"].validate({
       sessionID: "s",
@@ -2985,7 +2994,7 @@ test("plugin registers the agent/tools/context/RPC and cleans up streams and reg
     await assert.rejects(tool.execute({}, { sessionID: "forged-supervisor" }), /owning Converse/);
   }
   const hello = await rpc.hello();
-  assert.equal(hello.protocol, 4);
+  assert.equal(hello.protocol, 5);
   assert.ok(hello.packageRoot);
   const { sessionID, runtime } = await rpc.start();
   assert.deepEqual(runtime, {});
@@ -3811,4 +3820,101 @@ test("a followed session that moves location says so and can be attached again",
   );
   await f.service.execute("attach_session", { sessionID: target.id }, a.sessionID);
   await f.service.execute("send_message", { sessionID: target.id, text: "x" }, a.sessionID);
+});
+
+test("a supervisor session holds a renewable lease from the moment it starts", async () => {
+  const f = fixture();
+  const { sessionID } = await f.service.start(undefined, "client-aaaa1111");
+  const lease = f.storage.get(`leases/${sessionID}`);
+  assert.equal(lease.client, "client-aaaa1111");
+  assert.ok(lease.expires > Date.now() && lease.expires <= Date.now() + 60_000);
+  f.storage.set(`leases/${sessionID}`, { ...lease, expires: 1 });
+  await f.service.renew(sessionID);
+  const renewed = f.storage.get(`leases/${sessionID}`);
+  assert.ok(renewed.expires > Date.now());
+  assert.equal(renewed.client, "client-aaaa1111", "renewal never changes who owns the lease");
+  await assert.rejects(f.service.renew("not-a-supervisor"), /owning Converse supervisor/);
+});
+
+test("a followed session is held only while its holder's lease is live", async () => {
+  const f = fixture();
+  const other = otherLocation(f, "/second");
+  const a = await f.service.start(undefined, "client-aaaa1111");
+  const b = await other.start(undefined, "client-bbbb2222");
+  const shared = await f.ctx.session.create({ location: { directory: "/third" } });
+  await f.service.execute("attach_session", { sessionID: shared.id }, a.sessionID);
+  await assert.rejects(
+    other.execute("attach_session", { sessionID: shared.id }, b.sessionID),
+    /already followed by another active Converse conversation/,
+  );
+  // A client that crashed stops renewing: its follows no longer block anyone.
+  f.storage.set(`leases/${a.sessionID}`, { expires: 1, client: "client-aaaa1111" });
+  await other.execute("attach_session", { sessionID: shared.id }, b.sessionID);
+  assert.equal(f.storage.get(`workers/${shared.id}`).supervisorID, b.sessionID);
+  // The crashed holder can no longer send anything to it: ownership moved with the registration.
+  await assert.rejects(
+    f.service.execute("send_message", { sessionID: shared.id, text: "x" }, a.sessionID),
+    /not followed by this conversation|owning Converse/,
+  );
+  assert.equal(f.interruptions.length, 0, "taking over a stale follow never aborts the work");
+});
+
+test("a live holder keeps its sessions when it renews", async () => {
+  const f = fixture();
+  const other = otherLocation(f, "/second");
+  const a = await f.service.start();
+  const b = await other.start();
+  const shared = await f.ctx.session.create({ location: { directory: "/third" } });
+  await f.service.execute("attach_session", { sessionID: shared.id }, a.sessionID);
+  f.storage.set(`leases/${a.sessionID}`, { expires: 1 });
+  await f.service.renew(a.sessionID);
+  await assert.rejects(
+    other.execute("attach_session", { sessionID: shared.id }, b.sessionID),
+    /already followed by another active Converse conversation/,
+  );
+});
+
+test("a client that starts again ends its own crashed conversation first", async () => {
+  const f = crewFixture([{ name: "Ada" }, { name: "Grace" }]);
+  const client = "client-aaaa1111";
+  const ada = await f.service.start(undefined, client);
+  const grace = await f.service.start("a2", client);
+  const followed = await f.ctx.session.create({ agent: "build" });
+  await f.service.execute("attach_session", { sessionID: followed.id }, ada.sessionID);
+  // The same client starting again can only mean the first conversation crashed: every one of
+  // its participant sessions is cut off, and their coding sessions are left alone.
+  const fresh = await f.service.start(undefined, client);
+  for (const old of [ada, grace]) {
+    assert.equal(await f.service.isSupervisor(old.sessionID), false);
+    assert.equal(f.sessions.get(old.sessionID).metadata[SUPERVISOR_KEY].active, false);
+    assert.equal(f.storage.has(`leases/${old.sessionID}`), false);
+  }
+  assert.equal(await f.service.isSupervisor(fresh.sessionID), true);
+  await f.service.execute("attach_session", { sessionID: followed.id }, fresh.sessionID);
+  assert.equal(f.storage.get(`workers/${followed.id}`).supervisorID, fresh.sessionID);
+  assert.equal(f.interruptions.length, 0, "nothing running was aborted");
+});
+
+test("starting never ends another client's conversation", async () => {
+  const f = fixture();
+  const first = await f.service.start(undefined, "client-aaaa1111");
+  const second = await f.service.start(undefined, "client-bbbb2222");
+  assert.equal(await f.service.isSupervisor(first.sessionID), true);
+  assert.equal(await f.service.isSupervisor(second.sessionID), true);
+});
+
+test("stopping a supervisor removes its lease and conversation record", async () => {
+  const f = crewFixture([{ name: "Ada" }, { name: "Grace" }]);
+  const client = "client-aaaa1111";
+  const ada = await f.service.start(undefined, client);
+  const grace = await f.service.start("a2", client);
+  assert.deepEqual(f.storage.get(`conversations/${client}`).sessions, [
+    ada.sessionID,
+    grace.sessionID,
+  ]);
+  await f.service.stop(ada.sessionID);
+  assert.equal(f.storage.has(`leases/${ada.sessionID}`), false);
+  assert.deepEqual(f.storage.get(`conversations/${client}`).sessions, [grace.sessionID]);
+  await f.service.stop(grace.sessionID);
+  assert.equal(f.storage.has(`conversations/${client}`), false);
 });

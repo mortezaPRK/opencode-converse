@@ -10,10 +10,11 @@ import {
   type OpenCodeClient,
   type OpenCodeEvent,
 } from "@opencode/client";
-import { Converse, WORKER_UPDATE_MARKER } from "../rpc.js";
+import { Converse, RENEW_MS, WORKER_UPDATE_MARKER } from "../rpc.js";
 import { resolveRoster, type Participant, type RuntimeConfig } from "../config.js";
 import type { EngineMessage, HostMessage, LocalSettings, VoiceStatus } from "../protocol.js";
-import { ensureEngine } from "./engine.js";
+import { ensureEngine, type EngineOptions } from "./engine.js";
+import { acquireConversationLock, clientIdentity, type ConversationLock } from "./lock.js";
 import { ensureModels } from "./models.js";
 import { startRuntime, type Runtime, type RuntimeOptions } from "./runtime.js";
 import { waitForConverse } from "./readiness.js";
@@ -81,6 +82,11 @@ export interface BridgeOptions {
   onChange(snapshot: Snapshot): void;
   onError(error: Error): void;
   runtime?: (options: RuntimeOptions) => Runtime;
+  /** Internal test seam for the one-conversation lock and identity. The runtime never sets it. */
+  state?: Pick<EngineOptions, "env" | "platform" | "home">;
+  /** Internal test seams for the lease heartbeat and local lock intervals. */
+  renewMs?: number;
+  lockBeatMs?: number;
 }
 interface Lane {
   readonly participant: Participant;
@@ -292,6 +298,10 @@ export function createBridge(options: BridgeOptions) {
   let paused = false;
   let closed = false;
   let started = false;
+  let lock: ConversationLock | undefined;
+  /** This machine's anonymous identity, which lets the server end a crashed predecessor. */
+  let clientID: string | undefined;
+  let renewTimer: ReturnType<typeof setInterval> | undefined;
   let active: Turn | undefined;
   let lastTurn = 0;
   /** Rust's verdict: nothing running, speaking, queued, heard, muted or paused. */
@@ -452,6 +462,11 @@ export function createBridge(options: BridgeOptions) {
       } catch (error) {
         options.onError(error instanceof Error ? error : new Error(String(error)));
       }
+      // The next conversation may start only after this one's sessions and audio are released.
+      if (!failed) {
+        lock?.release();
+        lock = undefined;
+      }
       if (failed) throw nativeFailure;
     };
     try {
@@ -461,6 +476,7 @@ export function createBridge(options: BridgeOptions) {
         } finally {
           closed = true;
           clearTimeout(idleTimer);
+          clearInterval(renewTimer);
           for (const lane of lanes) endExecution(lane.execution);
           const stopped = new StoppedError("Converse stopped before the event stream connected");
           rejectStream(stopped);
@@ -837,7 +853,7 @@ export function createBridge(options: BridgeOptions) {
     if (lane.sessionID) return Promise.resolve();
     lane.starting ??= (async () => {
       const result = await rpc.start(
-        { participant: lane.participant.id },
+        { participant: lane.participant.id, ...(clientID ? { client: clientID } : {}) },
         { ...request, signal: AbortSignal.timeout(10_000) },
       );
       lane.sessionID = result.sessionID;
@@ -1076,15 +1092,29 @@ export function createBridge(options: BridgeOptions) {
       status = "loading";
       changed();
       try {
+        // Exclusive across every client on this machine. Taken before anything is created on
+        // the server, so a second start fails here rather than creating an agent that cannot work.
+        // A caller-supplied runtime is a test seam (the engine install is skipped the same way)
+        // and never touches the real machine-wide state unless it names a state folder.
+        const machineWide = !options.runtime || options.state !== undefined;
+        if (machineWide)
+          lock = acquireConversationLock({
+            ...options.state,
+            ...(options.lockBeatMs ? { beatMs: options.lockBeatMs } : {}),
+            onLost: () =>
+              fail(new Error("Another Converse conversation took over; this one has been stopped")),
+          });
+        const identity = machineWide ? clientIdentity(options.state) : undefined;
+        clientID = identity;
         const hello = await waitForConverse(
           client,
           target.directory,
           (signal) => rpc.hello(undefined, { ...request, signal }),
           abort.signal,
         );
-        if (hello.protocol !== 4) throw new Error("Converse server protocol mismatch");
+        if (hello.protocol !== 5) throw new Error("Converse server protocol mismatch");
         if (closed) return;
-        const result = await rpc.start(undefined, {
+        const result = await rpc.start(identity ? { client: identity } : undefined, {
           ...request,
           // Allocation must complete (or reach its own deadline) even if local
           // stop runs, so a late returned server session can always be cleaned up.
@@ -1095,6 +1125,21 @@ export function createBridge(options: BridgeOptions) {
         roster.forEach((participant, index) => lanes.push(createLane(participant, index)));
         lanes[0]!.sessionID = result.sessionID;
         lanesBySession.set(result.sessionID, lanes[0]!);
+        // Renew from the moment the session exists, not once audio is ready: a first-run model
+        // download can outlast the lease, and a lapsed lease would let others take its follows.
+        renewTimer = setInterval(() => {
+          for (const lane of lanes) {
+            const supervisorID = lane.sessionID;
+            if (!supervisorID || closed) continue;
+            // A missed renewal only shortens how long the server keeps this conversation's lease.
+            void Promise.resolve()
+              .then(() =>
+                rpc.renew({ supervisorID }, { ...request, signal: AbortSignal.timeout(10_000) }),
+              )
+              .catch(() => {});
+          }
+        }, options.renewMs ?? RENEW_MS);
+        renewTimer.unref?.();
         if (closed) {
           try {
             await rpc.stop(

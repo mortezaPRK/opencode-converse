@@ -18,7 +18,7 @@ export function cleanupFixture() {
     },
     rpc() {
       return {
-        hello: async () => ({ protocol: 4 }),
+        hello: async () => ({ protocol: 5 }),
         start: async () => ({ sessionID: `session-${++session}` }),
         stop: async (input, options) => {
           calls.push({ input, location: options.location });

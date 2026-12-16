@@ -19,7 +19,7 @@ import {
   type ModelRef,
   type RuntimeConfig,
 } from "./config.js";
-import { WORKER_UPDATE_MARKER } from "./rpc.js";
+import { LEASE_MS, WORKER_UPDATE_MARKER } from "./rpc.js";
 
 export const SUPERVISOR_KEY = "converse:supervisor";
 /** Hidden supervisor agent owned by this plugin. */
@@ -291,6 +291,7 @@ function workerResponse(value: Record<string, unknown>): string {
 
 /** Most sessions one conversation follows at once. */
 const MAX_FOLLOWED = 16;
+
 /** Most held updates per supervisor; older ones are folded into a count, never dropped silently. */
 const MAX_HELD_UPDATES = 24;
 /** Byte budget for the JSON of one combined update; older entries are folded into the count. */
@@ -490,6 +491,90 @@ export class Supervisor {
 
   private storageKey(id: string): string {
     return `supervisors/${encodeURIComponent(this.owner)}/${id}`;
+  }
+
+  private leaseKey(id: string): string {
+    return `leases/${encodeURIComponent(id)}`;
+  }
+
+  private conversationKey(client: string): string {
+    return `conversations/${encodeURIComponent(client)}`;
+  }
+
+  /** The lease a client renews while its supervisor session is in use. */
+  private async leaseLive(id: string): Promise<boolean> {
+    const lease = record(await this.ctx.storage.get(this.leaseKey(id)));
+    return typeof lease?.expires === "number" && lease.expires > Date.now();
+  }
+
+  private async writeLease(id: string, client: string | undefined): Promise<void> {
+    await this.ctx.storage.set(this.leaseKey(id), {
+      expires: Date.now() + LEASE_MS,
+      ...(client ? { client } : {}),
+    });
+  }
+
+  /** Remember that a client's conversation includes this supervisor session. */
+  private async joinConversation(client: string, sessionID: string) {
+    const stored = record(await this.ctx.storage.get(this.conversationKey(client)));
+    const sessions = Array.isArray(stored?.sessions)
+      ? stored.sessions.filter((id): id is string => typeof id === "string")
+      : [];
+    await this.ctx.storage.set(this.conversationKey(client), {
+      owner: this.owner,
+      sessions: [...new Set([...sessions, sessionID])].slice(-16),
+    });
+  }
+
+  /** Forget a stopped session in its client's conversation record. */
+  private async leaveConversation(sessionID: string): Promise<void> {
+    const lease = record(await this.ctx.storage.get(this.leaseKey(sessionID)));
+    await this.ctx.storage.remove(this.leaseKey(sessionID));
+    if (typeof lease?.client !== "string") return;
+    const key = this.conversationKey(lease.client);
+    const stored = record(await this.ctx.storage.get(key));
+    const sessions = Array.isArray(stored?.sessions)
+      ? stored.sessions.filter((id): id is string => typeof id === "string" && id !== sessionID)
+      : [];
+    if (sessions.length && typeof stored?.owner === "string")
+      await this.ctx.storage.set(key, { owner: stored.owner, sessions });
+    else await this.ctx.storage.remove(key);
+  }
+
+  /**
+   * End a client's previous conversation. A client holds a local lock while a conversation runs,
+   * so a new start by the same client means the old one crashed or was abandoned. Its supervisor
+   * sessions are cut off from further tool work and updates; their coding sessions, and the work
+   * running in them, are never touched. A follow it left behind is taken over by the next
+   * conversation that attaches the session, because its holder is no longer live.
+   */
+  private async endPreviousConversation(client: string): Promise<void> {
+    const key = this.conversationKey(client);
+    const stored = record(await this.ctx.storage.get(key));
+    if (typeof stored?.owner === "string" && Array.isArray(stored.sessions)) {
+      for (const id of stored.sessions) {
+        if (typeof id !== "string") continue;
+        const supervisorKey = `supervisors/${encodeURIComponent(stored.owner)}/${id}`;
+        if ((await this.ctx.storage.get(supervisorKey)) === true)
+          await this.ctx.storage.set(supervisorKey, "stopping");
+        await this.ctx.storage.remove(this.leaseKey(id));
+        await this.ctx.session
+          .get({ sessionID: id }, { signal: AbortSignal.timeout(5000) })
+          .then((session) => {
+            const marker = record(session.metadata?.[SUPERVISOR_KEY]);
+            if (marker?.active !== true) return;
+            return this.ctx.session.update(
+              {
+                sessionID: id,
+                metadata: { ...session.metadata, [SUPERVISOR_KEY]: { ...marker, active: false } },
+              },
+              { signal: AbortSignal.timeout(5000) },
+            );
+          })
+          .catch(() => {});
+      }
+    }
+    await this.ctx.storage.remove(key);
   }
 
   /** One location-independent hold per session, so conversations in any location exclude each other. */
@@ -692,6 +777,21 @@ export class Supervisor {
     );
   }
 
+  /** A holder of followed sessions blocks others only while its client keeps its lease fresh. */
+  private async isLiveHolder(owner: string, id: string, signal?: AbortSignal): Promise<boolean> {
+    return (await this.leaseLive(id)) && (await this.isActiveSupervisor(owner, id, signal));
+  }
+
+  /** A client's heartbeat: keeps this supervisor session's lease, and so its follows, current. */
+  async renew(supervisorID: string, signal?: AbortSignal): Promise<void> {
+    await this.assertSupervisor(supervisorID, signal);
+    const lease = record(await this.ctx.storage.get(this.leaseKey(supervisorID)));
+    await this.writeLease(
+      supervisorID,
+      typeof lease?.client === "string" ? lease.client : undefined,
+    );
+  }
+
   /** System text for an owned supervisor session: the shared prompt plus its roster identity. */
   async systemPrompt(id: string, signal?: AbortSignal): Promise<string> {
     const roster = resolveRoster(this.options.runtime.agents);
@@ -798,7 +898,10 @@ export class Supervisor {
    * Starting the first participant also validates every configured agent and model, so a bad
    * roster fails when the conversation starts, not when someone is first addressed.
    */
-  async start(participantID?: string): Promise<{ sessionID: string; runtime: RuntimeConfig }> {
+  async start(
+    participantID?: string,
+    client?: string,
+  ): Promise<{ sessionID: string; runtime: RuntimeConfig }> {
     const { supervisor } = this.requireModels();
     const configured = this.options.runtime.agents;
     const roster = resolveRoster(configured);
@@ -811,6 +914,9 @@ export class Supervisor {
         if (agent.model) await this.validateModel(agent.model, directory);
         if (agent.agent) await this.requireAgent(agent.agent, directory);
       }
+      // The client holds a local lock while a conversation runs, so a new one from the same
+      // client means its previous conversation crashed or was abandoned.
+      if (client) await this.endPreviousConversation(client);
     }
     const mine = configured?.[index];
     const agent = mine?.agent ?? AGENT;
@@ -830,6 +936,12 @@ export class Supervisor {
       },
     });
     await this.registerCreated(session.id, this.storageKey(session.id), true);
+    try {
+      await this.writeLease(session.id, client);
+      if (client) await this.joinConversation(client, session.id);
+    } catch (error) {
+      await this.rollbackCreated(session.id, this.storageKey(session.id), error);
+    }
     this.participants.set(session.id, participant.id);
     return { sessionID: session.id, runtime: this.options.runtime };
   }
@@ -915,6 +1027,7 @@ export class Supervisor {
     );
     signal.throwIfAborted();
     await this.ctx.storage.remove(this.storageKey(sessionID));
+    await this.leaveConversation(sessionID);
     this.participants.delete(sessionID);
     this.origins.delete(sessionID);
     this.held.delete(sessionID);
@@ -959,7 +1072,7 @@ export class Supervisor {
     if (
       held &&
       (held.owner !== this.owner || held.supervisorID !== supervisorID) &&
-      (await this.isActiveSupervisor(held.owner, held.supervisorID, signal).catch(() => false))
+      (await this.isLiveHolder(held.owner, held.supervisorID, signal).catch(() => false))
     ) {
       const holder = await this.holderName(held.supervisorID, signal);
       throw new Error(
