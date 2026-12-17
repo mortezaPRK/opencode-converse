@@ -51,7 +51,7 @@ function setup({ stop, start, fixture, options } = {}) {
     options: options ?? {},
     client: {
       rpc: () => ({
-        hello: async () => ({ protocol: 4, packageRoot: "/local/package" }),
+        hello: async () => ({ protocol: 5, packageRoot: "/local/package" }),
       }),
     },
     storage: {
@@ -771,8 +771,11 @@ test("GUI talk-to-this-session attaches the viewed session and never retargets a
 
   const idle = statusSetup({ sessionID: null, current: viewed });
   await idle.command("attach").run();
-  assert.deepEqual(idle.starts, [{ serverID: "remote", directory: "/chosen" }]);
-  assert.deepEqual(idle.attached, ["viewed"]);
+  // Starting follows the viewed session by itself, so there is no second attach step.
+  assert.deepEqual(idle.starts, [
+    { serverID: "remote", directory: "/chosen", sessionID: "viewed" },
+  ]);
+  assert.deepEqual(idle.attached, []);
   idle.cleanup();
 
   const elsewhere = statusSetup({

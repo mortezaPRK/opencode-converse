@@ -13,6 +13,29 @@ export { keys, nonempty, object, parseModelRef };
 export type { ModelRef, RuntimeConfig };
 
 export const WORKER_UPDATE_MARKER = "converse.worker-update";
+/**
+ * A supervisor session is live while its client keeps renewing its lease. Clients renew every
+ * `RENEW_MS`, so a crashed one stops blocking the sessions it followed within `LEASE_MS`.
+ */
+export const LEASE_MS = 60_000;
+export const RENEW_MS = 15_000;
+/** Version of the plugin RPC contract; a client and server plugin must agree on it. */
+export const RPC_PROTOCOL = 5 as const;
+
+/**
+ * `participant` picks a roster entry. `client` is the caller's stable per-user identity, which
+ * lets a restart reclaim the leases of its own crashed predecessor at once.
+ */
+export interface StartInput {
+  participant?: string;
+  client?: string;
+}
+
+export function clientID(value: unknown): string {
+  const id = nonempty(value);
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) throw new Error("Invalid client identity");
+  return id;
+}
 
 /** Small Standard Schema validators keep the public RPC typed without runtime SDK imports. */
 function schema<T>(parse: (value: unknown) => T): {
@@ -48,24 +71,25 @@ export const Converse = Rpc.define({
       input: schema<void>((value) => {
         if (value !== undefined && value !== null) throw new Error("hello takes no input");
       }),
-      output: schema<{ protocol: 4; packageRoot?: string }>((value) => {
+      output: schema<{ protocol: 5; packageRoot?: string }>((value) => {
         const input = object(value);
         keys(input, ["protocol", "packageRoot"]);
-        if (input.protocol !== 4) throw new Error("Unsupported Converse protocol");
+        if (input.protocol !== 5) throw new Error("Unsupported Converse protocol");
         return {
-          protocol: 4,
+          protocol: 5,
           ...(input.packageRoot === undefined ? {} : { packageRoot: nonempty(input.packageRoot) }),
         };
       }),
     },
     start: {
-      input: schema<{ participant?: string } | undefined>((value) => {
+      input: schema<StartInput | undefined>((value) => {
         if (value === undefined || value === null) return undefined;
         const input = object(value);
-        keys(input, ["participant"]);
-        return input.participant === undefined
-          ? undefined
-          : { participant: nonempty(input.participant) };
+        keys(input, ["participant", "client"]);
+        const out: StartInput = {};
+        if (input.participant !== undefined) out.participant = nonempty(input.participant);
+        if (input.client !== undefined) out.client = clientID(input.client);
+        return Object.keys(out).length ? out : undefined;
       }),
       output: schema<{ sessionID: string; runtime?: RuntimeConfig }>((value) => {
         const input = object(value);
@@ -90,13 +114,26 @@ export const Converse = Rpc.define({
       output: schema<void>((value) => {
         if (value !== undefined && value !== null) throw new Error("attach returns no value");
       }),
-      input: schema<{ supervisorID: string; sessionID: string }>((value) => {
+      input: schema<{ supervisorID: string; sessionID: string; silent?: boolean }>((value) => {
         const input = object(value);
-        keys(input, ["supervisorID", "sessionID"]);
+        keys(input, ["supervisorID", "sessionID", "silent"]);
+        if (input.silent !== undefined && typeof input.silent !== "boolean")
+          throw new Error("silent must be boolean");
         return {
           supervisorID: nonempty(input.supervisorID),
           sessionID: nonempty(input.sessionID),
+          ...(input.silent === undefined ? {} : { silent: input.silent }),
         };
+      }),
+    },
+    renew: {
+      output: schema<void>((value) => {
+        if (value !== undefined && value !== null) throw new Error("renew returns no value");
+      }),
+      input: schema<{ supervisorID: string }>((value) => {
+        const input = object(value);
+        keys(input, ["supervisorID"]);
+        return { supervisorID: nonempty(input.supervisorID) };
       }),
     },
     turn: {

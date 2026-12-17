@@ -99,7 +99,11 @@ export function createMain(
             );
           const current = (dependencies.bridge ?? createBridge)({
             client,
-            target: { serverID: input.serverID, directory: input.directory },
+            target: {
+              serverID: input.serverID,
+              directory: input.directory,
+              ...(input.sessionID ? { sessionID: input.sessionID } : {}),
+            },
             settings: localSettings(prefs.value),
             packageRoot,
             ...(Object.keys(runtimeConfig).length ? { runtimeConfig } : {}),

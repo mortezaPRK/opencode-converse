@@ -31,7 +31,22 @@ architectures are not implied by operating-system support.
 - Mute closes capture without unloading speech models; verify the OS microphone
   indicator. Speaker playback remains independent.
 - Late generation results and interrupted reply chunks cannot restart speech.
-- Worker/project data cannot make the model approve a permission request.
+- Worker/project data cannot make the model approve a permission request. Attaching
+  a session, including the automatic attach of the session a conversation starts
+  from, grants no tool or permission approval.
+- One conversation per machine: start two at once from different clients (Rune and the
+  terminal, and two Rune windows) and confirm the second reports "already running"
+  before any server session or audio is created. Kill the first (`kill -9`) and
+  confirm the next start succeeds, without interrupting any followed session.
+- Lease: leave a conversation idle for several minutes and confirm its followed
+  sessions stay followed; suspend the machine, resume, and confirm the conversation
+  either carries on or reports that it was taken over.
+- Rune install: from the packed npm tarball, in a clean directory, install the server
+  plugin and run `opencode-converse rune install`; confirm the folder is a complete
+  replacement (an extra file is removed), Rune shows its Enable prompt, voice starts
+  from a real microphone, and the floating window opens, stays on top, hides on close,
+  and ends voice only on Stop. Repeat after an upgrade and confirm the prompt returns.
+- Rune on a machine with Node.js missing or older than 22 reports a clear message.
 - Permission requests are never announced; pending ones stay readable through `converse_session_status`. Questions (`form.created`) from followed sessions are announced once, bounded, and never answered by tools.
 - Engine and speech-model paths are fixed under the app state folder. No plugin
   option or environment variable can redirect them. This version's engine is downloaded

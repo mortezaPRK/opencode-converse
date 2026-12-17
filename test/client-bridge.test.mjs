@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createBridge, clipUtf8 } from "../dist/client/bridge.js";
+import { stateDir } from "../dist/client/engine.js";
 import { WORKER_UPDATE_MARKER } from "../dist/rpc.js";
 import { startRuntime } from "../dist/client/runtime.js";
 import { buildFixture } from "./client-cargo-fixture.mjs";
@@ -26,6 +28,12 @@ function setup({
   onChange,
   connected = true,
   directory = "/chosen",
+  sessionID,
+  state,
+  renewMs,
+  lockBeatMs,
+  attach,
+  renew,
 } = {}) {
   let runtimeOptions;
   let nextEvent;
@@ -97,7 +105,7 @@ function setup({
       return {
         hello: async (...args) => {
           calls.push(["hello", ...args]);
-          return typeof hello === "function" ? hello(...args) : (hello ?? { protocol: 4 });
+          return typeof hello === "function" ? hello(...args) : (hello ?? { protocol: 5 });
         },
         start: async (...args) => {
           calls.push(["start", ...args]);
@@ -109,6 +117,11 @@ function setup({
         },
         attach: async (...args) => {
           calls.push(["attach", ...args]);
+          return attach?.(...args);
+        },
+        renew: async (...args) => {
+          calls.push(["renew", ...args]);
+          return renew?.(...args);
         },
         detach: async (...args) => {
           calls.push(["detach", ...args]);
@@ -150,11 +163,14 @@ function setup({
       },
     },
   };
-  const target = { serverID: "remote-server", directory };
+  const target = { serverID: "remote-server", directory, ...(sessionID ? { sessionID } : {}) };
   let stopped = 0;
   const bridge = createBridge({
     client,
     target,
+    ...(state ? { state } : {}),
+    ...(renewMs ? { renewMs } : {}),
+    ...(lockBeatMs ? { lockBeatMs } : {}),
     settings: { inputDevice: "mic" },
     onChange: (value) => {
       snapshots.push(value);
@@ -323,7 +339,7 @@ test("reload rpc.unavailable retries only safe readiness and hello calls before 
     hello: async () => {
       if (++hellos < 3)
         throw { _tag: "RpcError", type: "rpc.unavailable", message: "Plugin is reloading" };
-      return { protocol: 4 };
+      return { protocol: 5 };
     },
   });
   await s.bridge.start();
@@ -2379,4 +2395,155 @@ test("no idle report is relayed after stop", async () => {
   s.engine({ type: "idle", idle: true });
   await settled();
   assert.equal(s.idles.length, before);
+});
+
+async function isolatedState(t) {
+  const home = await mkdtemp(join(tmpdir(), "converse-bridge-state-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  return { platform: "linux", home, env: {} };
+}
+
+test("the session a conversation starts from is followed silently once voice is ready", async (t) => {
+  const s = setup({ sessionID: "viewed", state: await isolatedState(t) });
+  await s.bridge.start();
+  const attach = s.calls.find(([type]) => type === "attach");
+  assert.deepEqual(attach[1], { supervisorID: "session", sessionID: "viewed", silent: true });
+  assert.deepEqual(attach[2].location, { directory: "/chosen" });
+  assert.equal(s.errors.length, 0);
+  await s.bridge.stop();
+});
+
+test("a conversation started without a session follows nothing, and never its own", async (t) => {
+  const none = setup({ state: await isolatedState(t) });
+  await none.bridge.start();
+  assert.equal(none.calls.filter(([type]) => type === "attach").length, 0);
+  await none.bridge.stop();
+
+  const own = setup({ sessionID: "session", state: await isolatedState(t) });
+  await own.bridge.start();
+  assert.equal(own.calls.filter(([type]) => type === "attach").length, 0);
+  await own.bridge.stop();
+});
+
+test("failing to follow the starting session is reported without ending the conversation", async (t) => {
+  const s = setup({
+    sessionID: "viewed",
+    state: await isolatedState(t),
+    attach: async () => {
+      throw new Error("another conversation follows it");
+    },
+  });
+  await s.bridge.start();
+  assert.match(s.errors[0].message, /could not follow the session it was started from/);
+  assert.match(s.errors[0].message, /another conversation follows it/);
+  assert.notEqual(s.bridge.snapshot().status, "off");
+  await s.bridge.stop();
+});
+
+test("a second conversation on the same machine is refused before it creates anything", async (t) => {
+  const state = await isolatedState(t);
+  const first = setup({ state });
+  await first.bridge.start();
+  const second = setup({ state });
+  await assert.rejects(second.bridge.start(), /already running in another window or client/);
+  assert.equal(second.calls.filter(([type]) => type === "start").length, 0);
+  assert.equal(second.calls.filter(([type]) => type === "hello").length, 0);
+  assert.equal(second.runtimeStarted(), false, "no audio is opened");
+  await first.bridge.stop();
+  const third = setup({ state });
+  await third.bridge.start();
+  await third.bridge.stop();
+});
+
+test("stopping releases the machine-wide lock so a new conversation can start", async (t) => {
+  const state = await isolatedState(t);
+  for (let round = 0; round < 3; round++) {
+    const s = setup({ state });
+    await s.bridge.start();
+    await s.bridge.stop();
+  }
+});
+
+test("a failed start releases the lock", async (t) => {
+  const state = await isolatedState(t);
+  const failing = setup({
+    state,
+    start: async () => {
+      throw new Error("allocation refused");
+    },
+  });
+  await assert.rejects(failing.bridge.start(), /allocation refused/);
+  const next = setup({ state });
+  await next.bridge.start();
+  await next.bridge.stop();
+});
+
+test("the client identity travels with start and a lane's lazily created session", async (t) => {
+  const state = await isolatedState(t);
+  const s = setup({ state });
+  await s.bridge.start();
+  const start = s.calls.find(([type]) => type === "start");
+  assert.match(start[1].client, /^[A-Za-z0-9-]{8,64}$/);
+  await s.bridge.stop();
+});
+
+test("the lease is renewed on a timer for every live supervisor session until stop", async (t) => {
+  const s = setup({ state: await isolatedState(t), renewMs: 20 });
+  await s.bridge.start();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const renewals = s.calls.filter(([type]) => type === "renew");
+  assert.ok(renewals.length >= 2, `renewed ${renewals.length} times`);
+  assert.deepEqual(renewals[0][1], { supervisorID: "session" });
+  await s.bridge.stop();
+  const after = s.calls.filter(([type]) => type === "renew").length;
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(s.calls.filter(([type]) => type === "renew").length, after, "no renewal after stop");
+});
+
+test("a failed renewal never ends the conversation", async (t) => {
+  const s = setup({
+    state: await isolatedState(t),
+    renewMs: 20,
+    renew: async () => {
+      throw new Error("server unreachable");
+    },
+  });
+  await s.bridge.start();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.notEqual(s.bridge.snapshot().status, "off");
+  assert.equal(s.errors.length, 0);
+  await s.bridge.stop();
+});
+
+test("a conversation stops when another process takes over its lock", async (t) => {
+  const state = await isolatedState(t);
+  const s = setup({ state, lockBeatMs: 20 });
+  await s.bridge.start();
+  const lock = join(stateDir(state), "conversation.lock");
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "someone-else" }));
+  const deadline = Date.now() + 3000;
+  while (s.bridge.snapshot().status !== "off" && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(s.bridge.snapshot().status, "off");
+  assert.match(s.errors.at(-1).message, /took over/);
+});
+
+test("the lease is renewed while the engine and models are still loading", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const s = setup({
+    state: await isolatedState(t),
+    renewMs: 20,
+    runtime: () => ({ ready: gate, send() {}, stop: async () => {} }),
+  });
+  const starting = s.bridge.start();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(s.bridge.snapshot().status, "loading");
+  assert.ok(
+    s.calls.filter(([type]) => type === "renew").length >= 2,
+    "a slow first-run download must not let the lease lapse",
+  );
+  release();
+  await starting;
+  await s.bridge.stop();
 });

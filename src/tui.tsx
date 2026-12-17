@@ -49,6 +49,13 @@ export function createTui(dependencies: { bridge?: typeof createBridge } = {}) {
             ctx.ui.toast.show({ title: "Converse", message: String(error), variant: "error" });
         }
       };
+      /** The session on screen, if it is an ordinary one the conversation can follow. */
+      const routedSessionID = (): string | undefined => {
+        const route = ctx.ui.router?.current();
+        return route?.type === "session" && route.sessionID !== state().sessionID
+          ? route.sessionID
+          : undefined;
+      };
       const start = async () => {
         if (disposed) return;
         if (bridge && state().status !== "off") return;
@@ -64,7 +71,11 @@ export function createTui(dependencies: { bridge?: typeof createBridge } = {}) {
         const current = (dependencies.bridge ?? createBridge)({
           client: ctx.client,
           // The TUI exposes one authenticated connection, not a desktop server registry.
-          target: { serverID: "connected", directory: location.directory },
+          target: {
+            serverID: "connected",
+            directory: location.directory,
+            ...(routedSessionID() ? { sessionID: routedSessionID()! } : {}),
+          },
           settings: localSettings(prefs),
           packageRoot: PACKAGE_ROOT,
           ...(Object.keys(runtimeConfig).length ? { runtimeConfig } : {}),
@@ -123,8 +134,9 @@ export function createTui(dependencies: { bridge?: typeof createBridge } = {}) {
         if (route.type !== "session") throw new Error("Open a session to talk to it");
         if (route.sessionID === state().sessionID)
           throw new Error("This is the Converse supervisor session");
-        if (!bridge || state().status === "off") await start();
-        await bridge?.attach(route.sessionID);
+        // Starting follows the session on screen by itself, so there is nothing more to do.
+        if (!bridge || state().status === "off") return start();
+        await bridge.attach(route.sessionID);
       };
       const detachCurrent = async () => {
         const route = ctx.ui.router.current();
