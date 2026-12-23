@@ -1,8 +1,8 @@
 // Opt in explicitly: npm run build && node --test test/integration/host.mjs
-// Requires an installed OpenCode 2.3 executable (OPENCODE_HOST_BINARY overrides PATH).
+// Requires an installed OpenCode 2.6 executable (OPENCODE_HOST_BINARY overrides PATH).
 // This is host integration with a scripted transport, NOT an AI/audio/device test.
 // V2 contracts: https://opencode.ai/docs/build/plugins/server, /config, /providers,
-// /models, /api; input shapes are from installed @opencode/{client,plugin} 2.3.0.
+// /models, /api; input shapes are from installed @opencode/{client,plugin} 2.6.7.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -363,7 +363,7 @@ export default Plugin.define({ id: contract.id, async setup(ctx) {
   assert.equal(hello.protocol, 5);
   assert.ok(hello.packageRoot, "The server must report its package root for the local GUI engine");
   const info = await client.server.info();
-  assert.match(info.version, /^2\.3\./, "This regression targets the installed 2.3 host contract");
+  assert.match(info.version, /^2\.6\./, "This regression targets the installed 2.6 host contract");
   const agents = await client.agent.list({ location });
   const agent = agents.data.find((entry) => entry.id === "converse");
   assert.ok(agent, "Converse must actually be registered by its transform");

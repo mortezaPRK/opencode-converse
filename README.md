@@ -12,7 +12,7 @@ Tested with the OpenCode terminal and Desktop on macOS with Apple silicon.
 Engines for Linux x64 and Windows x64 are built and published with each release
 but have not been tested on real devices.
 
-The current SDK target is OpenCode **2.3.0**. OpenCode Desktop loads the plugin's
+The current SDK target is OpenCode **2.6.7**. OpenCode Desktop loads the plugin's
 `./gui-experimental` folder straight from the configured package; see
 [Desktop](docs/desktop.md).
 

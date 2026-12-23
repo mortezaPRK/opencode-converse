@@ -12,7 +12,7 @@ Initial targets are macOS arm64, Linux x64, and Windows x64, with terminal and
 Desktop clients connected to both local and remote OpenCode servers. Other
 architectures are not implied by operating-system support.
 
-- Clean source build and installed-package load using OpenCode 2.3.0.
+- Clean source build and installed-package load using OpenCode 2.6.7.
 - Signed native bundles with all required runtime libraries, without a compiler
   or a separate Node runtime on the user's machine.
 - macOS microphone access, signing, quarantine, and notarization behavior.
