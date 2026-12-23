@@ -1,4 +1,3 @@
-import type { IconName } from "@opencode/plugin/gui";
 import type { VoiceStatus } from "./protocol.js";
 
 /**
@@ -18,8 +17,8 @@ export interface Presence {
   readonly label: string;
   /** One sentence that says what is happening and what the user can do. */
   readonly detail: string;
-  /** Artwork from the Desktop icon catalog. */
-  readonly icon: IconName;
+  /** Name of the artwork in the Desktop icon catalog. */
+  readonly icon: string;
   /** The colour family of the icon and the terminal chip. */
   readonly tone: PresenceTone;
   /** Terminal artwork, one entry per frame; a single frame never animates. */

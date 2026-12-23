@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import test from "node:test";
 import { RUNTIME_VERSION } from "../dist/client/engine.js";
@@ -14,10 +15,44 @@ test("the published package exposes the three host parts and RPC contract", asyn
     assert.ok((await stat(new URL(file, root))).isFile());
   }
   assert.ok(!pkg.files.includes("native"));
+  assert.equal(pkg.exports["./gui-experimental"], "./gui/plugin.toml");
+  assert.ok(pkg.files.includes("gui"));
+  assert.ok(!pkg.bin);
+  assert.ok(pkg.files.includes("assets/notices"));
+  assert.ok((await stat(new URL("dist/gui-helper/bridge-host.mjs", root))).isFile());
+  assert.ok((await stat(new URL("dist/gui-helper/bridge-licenses.md", root))).isFile());
   assert.ok(!pkg.scripts.postinstall);
   assert.ok(!pkg.files.some((file) => file.startsWith("assets/bin")));
   assert.ok(!pkg.scripts.prepack.includes("stage"));
   assert.equal(RUNTIME_VERSION, pkg.version);
+});
+
+test("the packed Desktop plugin folder has only loadable files under 2 MiB", async () => {
+  const [pack] = JSON.parse(
+    execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+      cwd: new URL(".", root),
+      encoding: "utf8",
+      shell: process.platform === "win32",
+    }),
+  );
+  const guiFiles = pack.files.filter((file) => file.path.startsWith("gui/"));
+  const names = guiFiles.map((file) => file.path);
+  for (const required of ["plugin.toml", "init.js", "app.js", "helper.js"])
+    assert.ok(names.includes(`gui/${required}`), `gui/${required} is packed`);
+  for (const file of guiFiles) {
+    assert.match(
+      file.path,
+      /^gui\/(?:[^/]+\.(?:js|jsx|ts|tsx|json|html|css|wgsl|toml)|icons\/.+\.svg)$/,
+    );
+    assert.ok(file.size < 2 * 1024 * 1024, `${file.path} is under 2 MiB`);
+  }
+  assert.ok(!names.some((name) => /\.c?mjs$/.test(name)));
+  assert.ok(
+    !pack.files.some(
+      (file) => file.path === "dist/cli.js" || /gui-experimental\.cjs/.test(file.path),
+    ),
+  );
+  assert.ok(pack.files.some((file) => file.path === "dist/gui-helper/bridge-licenses.md"));
 });
 
 test("every speech asset has a bounded size and pinned SHA-256", async () => {

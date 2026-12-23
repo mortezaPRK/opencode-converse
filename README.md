@@ -12,7 +12,9 @@ Tested with the OpenCode terminal and Desktop on macOS with Apple silicon.
 Engines for Linux x64 and Windows x64 are built and published with each release
 but have not been tested on real devices.
 
-The current SDK target is OpenCode **2.3.0**.
+The current SDK target is OpenCode **2.3.0**. OpenCode Desktop loads the plugin's
+`./gui-experimental` folder straight from the configured package; see
+[Desktop](docs/desktop.md).
 
 ## Install
 
@@ -156,7 +158,7 @@ rules are documented in [configuration](docs/configuration.md) and
 The server, terminal, and Desktop entries are one plugin package. For a remote
 connection, configure the plugin on the remote server too. The Rust engine and
 speech models always stay in the local app state folder of the machine running
-the UI. Desktop loads its UI entry from its own local server; its voice commands
+the UI. Desktop loads its UI folder from the configured package; its voice commands
 target the server selected when the conversation starts. Rebuild, then use
 `/reload` to reload development changes.
 
@@ -222,7 +224,7 @@ followed. The supervisor reports updates for followed sessions while you are
 listening. Questions are announced and, like permission requests (not announced), are answered on screen. If a server connection drops, start a new
 conversation explicitly; user prompts are not automatically replayed.
 Only one voice conversation can run at a time on a machine, across the terminal,
-Desktop and Rune. Starting a second one fails immediately with "Converse is already
+and Desktop. Starting a second one fails immediately with "Converse is already
 running" rather than creating an agent that cannot attach. Each conversation keeps
 a short renewable lease on the server; if a client crashes, its follows are
 released within about a minute (or at once when the same machine starts again),

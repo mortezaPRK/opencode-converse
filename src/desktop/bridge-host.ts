@@ -1,26 +1,42 @@
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { createBridge, isStoppedError, type Snapshot, type Target } from "../client/bridge.js";
 import { localSettings } from "../client/runtime.js";
-import { createRuneTransport } from "./transport.js";
+import { createDesktopTransport } from "./transport.js";
+
+/** Set only when the build bundles the helper: the pinned engine manifest and engine notices. */
+declare const __CONVERSE_ASSETS__: { engines: string; notices: string } | undefined;
+
+let bundledRoot: string | undefined;
 
 /**
- * Where the pinned engine manifest and notices are: beside the bundled helper in Rune's plugin
- * folder, or two levels above the compiled file in a checkout or installed package.
+ * Where the pinned engine manifest and notices are. The bundled helper carries its own copies,
+ * so the hash its launcher verifies covers them; they are written to a private temporary folder
+ * for this run. Otherwise they sit two levels above the compiled file in a checkout or package.
  */
 function packageRoot(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return existsSync(join(here, "assets", "engines.json")) ? here : join(here, "..", "..");
+  if (typeof __CONVERSE_ASSETS__ === "undefined")
+    return join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  if (!bundledRoot) {
+    const root = mkdtempSync(join(tmpdir(), "converse-helper-"));
+    mkdirSync(join(root, "assets"));
+    mkdirSync(join(root, "native"));
+    writeFileSync(join(root, "assets", "engines.json"), __CONVERSE_ASSETS__.engines);
+    writeFileSync(join(root, "native", "THIRD_PARTY.md"), __CONVERSE_ASSETS__.notices);
+    process.once("exit", () => rmSync(root, { recursive: true, force: true }));
+    bundledRoot = root;
+  }
+  return bundledRoot;
 }
-const localPackage = packageRoot();
 
-/** One local bridge per helper. Rune owns the authenticated transport; this helper has no server endpoint or credentials. */
-export function runRuneBridge(input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
+/** One local bridge per helper. Desktop owns the authenticated transport; this helper has no server endpoint or credentials. */
+export function runDesktopBridge(input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
   const send = (message: object) => output.write(`${JSON.stringify(message)}\n`);
-  const transport = createRuneTransport(send);
+  const transport = createDesktopTransport(send);
   let bridge: ReturnType<typeof createBridge> | undefined;
   let done = false;
   let starting: Promise<void> | undefined;
@@ -67,7 +83,7 @@ export function runRuneBridge(input: NodeJS.ReadableStream, output: NodeJS.Writa
         typeof message.directory !== "string" ||
         !message.directory.trim()
       )
-        throw new Error("Rune did not supply a server and location");
+        throw new Error("Desktop did not supply a server and location");
       const target: Target = {
         serverID: message.serverID,
         directory: message.directory,
@@ -76,8 +92,8 @@ export function runRuneBridge(input: NodeJS.ReadableStream, output: NodeJS.Writa
           : {}),
       };
       bridge = createBridge({
-        client: OpenCode.make({ baseUrl: "http://rune.invalid", fetch: transport.fetch }),
-        packageRoot: localPackage,
+        client: OpenCode.make({ baseUrl: "http://desktop.invalid", fetch: transport.fetch }),
+        packageRoot: packageRoot(),
         target,
         settings: localSettings(message.settings),
         onChange: snapshot,
@@ -113,7 +129,7 @@ export function runRuneBridge(input: NodeJS.ReadableStream, output: NodeJS.Writa
       await bridge.attach(message.sessionID);
     else if (message.type === "detach" && typeof message.sessionID === "string")
       await bridge.detach(message.sessionID);
-    else throw new Error("Unknown Converse Rune command");
+    else throw new Error("Unknown Converse Desktop command");
     send({ type: "result", id: message.id });
   };
   // Bound the partial input, including when the peer never terminates a line.
@@ -133,7 +149,7 @@ export function runRuneBridge(input: NodeJS.ReadableStream, output: NodeJS.Writa
       try {
         const message: unknown = JSON.parse(pending);
         if (!message || typeof message !== "object" || Array.isArray(message))
-          throw new Error("Invalid Rune host frame");
+          throw new Error("Invalid Desktop host frame");
         const frame = message as Record<string, unknown>;
         void dispatch(frame).catch((error: unknown) => {
           send({ type: "result", id: frame.id, error: String(error).slice(0, 2000) });
@@ -159,7 +175,7 @@ export function runRuneBridge(input: NodeJS.ReadableStream, output: NodeJS.Writa
 
 /** Run the helper on this process's stdio until it stops. */
 export async function main() {
-  const stopped = runRuneBridge(process.stdin, process.stdout);
+  const stopped = runDesktopBridge(process.stdin, process.stdout);
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.once(signal, () => process.stdin.emit("end"));
   }
@@ -167,5 +183,5 @@ export async function main() {
   if (process.stdout.writableNeedDrain) await once(process.stdout, "drain");
 }
 
-// Rune's launcher verifies the helper and then imports it, calling `main` itself.
+// The launcher verifies the helper and then imports it, calling `main` itself.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

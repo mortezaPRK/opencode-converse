@@ -49,7 +49,7 @@ function read(path: string): { pid: number; token: string } | undefined {
 }
 
 /**
- * One live conversation per user and machine, across every client (Rune, Electron, terminal).
+ * One live conversation per user and machine, across every client (Desktop, terminal).
  * The holder keeps the lock file fresh; a crashed or sleeping holder is replaced once its file
  * goes stale or its process is gone. The audio engine's own OS lock stays the hard backstop.
  */

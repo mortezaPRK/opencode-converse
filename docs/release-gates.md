@@ -34,13 +34,26 @@ architectures are not implied by operating-system support.
 - Worker/project data cannot make the model approve a permission request. Attaching
   a session, including the automatic attach of the session a conversation starts
   from, grants no tool or permission approval.
-- One conversation per machine: start two at once from different clients (Rune and the
-  terminal, and two Rune windows) and confirm the second reports "already running"
+- One conversation per machine: start two at once from different clients (Desktop and the
+  terminal, and two Desktop windows) and confirm the second reports "already running"
   before any server session or audio is created. Kill the first (`kill -9`) and
   confirm the next start succeeds, without interrupting any followed session.
 - Lease: leave a conversation idle for several minutes and confirm its followed
   sessions stay followed; suspend the machine, resume, and confirm the conversation
   either carries on or reports that it was taken over.
+- Desktop (OpenCode 2.6.x, plugin contract 1.22), from the packed npm tarball with only
+  the package added to `opencode.jsonc` (no copy step):
+  - Desktop shows its Enable prompt after install and again after an upgrade.
+  - Voice starts from a real microphone and speaker; mute and pause work.
+  - The floating window opens, stays on top, hides on close and reopens from the
+    titlebar pill or palette; voice ends only on Stop.
+  - A second client (terminal or another Desktop window) is refused with "already running".
+  - Start with a remote server selected: the helper, engine and models stay local and
+    no server credential reaches the helper.
+  - Helper tamper: change or truncate `bridge-host-*.mjs` in the plugin data folder; the
+    next start repairs it, and a file changed after launch preparation is refused (exit 3).
+  - A machine with Node.js missing or older than 22 reports a clear message.
+  - The data folder keeps only the current `bridge-host-*.mjs` after an upgrade.
 - Permission requests are never announced; pending ones stay readable through `converse_session_status`. Questions (`form.created`) from followed sessions are announced once, bounded, and never answered by tools.
 - Engine and speech-model paths are fixed under the app state folder. No plugin
   option or environment variable can redirect them. This version's engine is downloaded
