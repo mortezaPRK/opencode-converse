@@ -1,9 +1,10 @@
 # Release gates
 
 The package and engines are published by `.github/workflows/release.yml`. Status:
-**verified on macOS arm64 with the OpenCode terminal and Desktop; open for Linux x64
-and Windows x64**, whose engines are built and published but untested on real
-devices. Gates below that lack evidence stay open. Unit tests and compilation alone
+**OpenCode 2.6.7, terminal and Desktop, macOS arm64; open for Linux x64 and
+Windows x64**, whose engines are built and published but untested on real devices.
+**The Desktop GUI plugin gates and the iOS Realtime bridge gates stay open until
+verified on real devices.** Gates below that lack evidence stay open. Unit tests and compilation alone
 are not end-to-end host verification.
 
 ## Host and platform matrix
@@ -54,6 +55,10 @@ architectures are not implied by operating-system support.
     next start repairs it, and a file changed after launch preparation is refused (exit 3).
   - A machine with Node.js missing or older than 22 reports a clear message.
   - The data folder keeps only the current `bridge-host-*.mjs` after an upgrade.
+- iOS Realtime bridge (opt-in `realtimeBridge`, OpenCode iOS app over Tailscale or a
+  private network): start a voice session from a real iPhone, hear audio both ways,
+  end it from either side, and confirm a desktop conversation and a bridge session
+  refuse each other with "already running".
 - Permission requests are never announced; pending ones stay readable through `converse_session_status`. Questions (`form.created`) from followed sessions are announced once, bounded, and never answered by tools.
 - Engine and speech-model paths are fixed under the app state folder. No plugin
   option or environment variable can redirect them. This version's engine is downloaded

@@ -90,6 +90,16 @@ export function setVersion(root, version) {
       "RUNTIME_VERSION in src/client/engine.ts",
     ),
   );
+  write(
+    root,
+    "gui/plugin.toml",
+    replaceOnce(
+      read(root, "gui/plugin.toml"),
+      /^version = ".*"$/m,
+      `version = "${version}"`,
+      "version in gui/plugin.toml",
+    ),
+  );
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

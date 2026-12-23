@@ -1,6 +1,6 @@
 id = "converse"
 name = "Converse"
-version = "0.1.1"
+version = "0.2.0"
 contract = "1.22"
 description = "A local voice supervisor for OpenCode."
 entry = "init.js"

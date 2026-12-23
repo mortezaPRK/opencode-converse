@@ -31,6 +31,7 @@ async function copyProject() {
       (crate) => `native/crates/${crate}/Cargo.toml`,
     ),
     "src/client/engine.ts",
+    "gui/plugin.toml",
   ]) {
     await mkdir(join(root, path, ".."), { recursive: true });
     await cp(join(repo, path), join(root, path));
@@ -86,6 +87,7 @@ test("set-version updates every pinned place and is idempotent", async () => {
       await text(root, "src/client/engine.ts"),
       new RegExp(`RUNTIME_VERSION = "${version}"`),
     );
+    assert.match(await text(root, "gui/plugin.toml"), new RegExp(`\\nversion = "${version}"`));
     const cargoLock = await text(root, "native/Cargo.lock");
     const mine = [
       ...cargoLock.matchAll(/name = "([^"]+)"\nversion = "([^"]+)"\n(?!source)/g),
