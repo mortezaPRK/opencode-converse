@@ -114,12 +114,15 @@ export const Converse = Rpc.define({
       output: schema<void>((value) => {
         if (value !== undefined && value !== null) throw new Error("attach returns no value");
       }),
-      input: schema<{ supervisorID: string; sessionID: string }>((value) => {
+      input: schema<{ supervisorID: string; sessionID: string; silent?: boolean }>((value) => {
         const input = object(value);
-        keys(input, ["supervisorID", "sessionID"]);
+        keys(input, ["supervisorID", "sessionID", "silent"]);
+        if (input.silent !== undefined && typeof input.silent !== "boolean")
+          throw new Error("silent must be boolean");
         return {
           supervisorID: nonempty(input.supervisorID),
           sessionID: nonempty(input.sessionID),
+          ...(input.silent === undefined ? {} : { silent: input.silent }),
         };
       }),
     },
