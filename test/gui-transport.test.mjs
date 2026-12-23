@@ -8,16 +8,16 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
-import { createRuneTransport } from "../dist/rune/transport.js";
+import { createDesktopTransport } from "../dist/desktop/transport.js";
 import { Converse } from "../dist/rpc.js";
 import { fixtureEnvironment } from "./client-fixture-environment.mjs";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("Rune relays scoped SDK calls without network credentials, and carries ordered events", async () => {
+test("Desktop relays scoped SDK calls without network credentials, and carries ordered events", async () => {
   const sent = [];
-  const transport = createRuneTransport((message) => sent.push(message));
-  const client = OpenCode.make({ baseUrl: "http://rune.invalid", fetch: transport.fetch });
+  const transport = createDesktopTransport((message) => sent.push(message));
+  const client = OpenCode.make({ baseUrl: "http://desktop.invalid", fetch: transport.fetch });
   const hello = client.rpc(Converse).hello(undefined, { location: { directory: "/selected" } });
   await tick();
   assert.deepEqual(sent.shift(), {
@@ -60,24 +60,26 @@ test("Rune relays scoped SDK calls without network credentials, and carries orde
   transport.close();
 });
 
-test("Rune transport rejects other origins and aborts pending reads", async () => {
-  const transport = createRuneTransport(() => {});
+test("Desktop transport rejects other origins and aborts pending reads", async () => {
+  const transport = createDesktopTransport(() => {});
   await assert.rejects(transport.fetch("https://other.invalid/api/plugin"), /unavailable/);
   const controller = new AbortController();
-  const request = transport.fetch("http://rune.invalid/api/plugin", { signal: controller.signal });
+  const request = transport.fetch("http://desktop.invalid/api/plugin", {
+    signal: controller.signal,
+  });
   controller.abort(new Error("cancelled"));
   await assert.rejects(request, /cancelled/);
   transport.close();
 });
 
-test("Rune helper cleans up a supervisor allocated after stop", { timeout: 5000 }, async (t) => {
+test("Desktop helper cleans up a supervisor allocated after stop", { timeout: 5000 }, async (t) => {
   // The real helper takes the machine-wide conversation lock and writes the client identity, so
   // it must run against a throwaway home, never the developer's own state folder.
   const home = await mkdtemp(join(tmpdir(), "converse-helper-home-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const helper = spawn(
     process.execPath,
-    [fileURLToPath(new URL("../dist/rune/bridge-host.js", import.meta.url))],
+    [fileURLToPath(new URL("../dist/desktop/bridge-host.js", import.meta.url))],
     { stdio: ["pipe", "pipe", "inherit"], env: fixtureEnvironment(home) },
   );
   t.after(() => helper.kill());

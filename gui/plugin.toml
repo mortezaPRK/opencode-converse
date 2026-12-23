@@ -1,0 +1,17 @@
+id = "converse"
+name = "Converse"
+version = "0.1.1"
+contract = "1.22"
+description = "A local voice supervisor for OpenCode."
+entry = "init.js"
+app = "app.js"
+os = ["macos", "linux", "windows"]
+capabilities = ["process", "server-write", "windows"]
+
+[[stores]]
+name = "devices"
+scope = "global"
+
+[[stores]]
+name = "titlebarPill"
+scope = "global"

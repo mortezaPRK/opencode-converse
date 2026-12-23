@@ -69,10 +69,10 @@ Speech assets need separate verification:
 | Moonshine Small | Exact `.ort` files and tokenizer (hash-pinned), MIT notice from the pinned upstream `LICENSE`                    |
 | Phonon 31M      | Exact weights/tokenizer/voice commit, Apache-2.0 notice, Kyutai (Pocket TTS/Mimi) attribution and upstream terms |
 
-The OpenCode (Rune) plugin folder includes `bridge-host.mjs`, a bundle of this project's
-helper together with the MIT-licensed `@opencode/client` and `@opencode/schema` SDK packages
-(OpenCode, copyright (c) 2025 opencode). Their license text is kept in `bridge-licenses.md`
-beside it and in `assets/notices/opencode-LICENSE`; the bundle build fails if a bundled
+The OpenCode Desktop plugin folder (`gui/helper.js`) carries `bridge-host.mjs`, a bundle of
+this project's helper together with the MIT-licensed `@opencode/client` and `@opencode/schema`
+SDK packages (OpenCode, copyright (c) 2025 opencode). Their license text is the header of the
+bundle itself, `dist/gui-helper/bridge-licenses.md`, and `assets/notices/opencode-LICENSE`; the bundle build fails if a bundled
 package has no license text to preserve.
 
 No model weights are included in the npm package or in a release. Users download

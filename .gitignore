@@ -1,5 +1,6 @@
 node_modules/
 dist/
+gui/helper.js
 target/
 .DS_Store
 *.log

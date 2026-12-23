@@ -1,5 +1,5 @@
-/** Adapts the SDK's fetch interface to Rune's authenticated HTTP and event services. */
-export function createRuneTransport(send: (message: object) => void) {
+/** Adapts the SDK's fetch interface to Desktop's authenticated HTTP and event services. */
+export function createDesktopTransport(send: (message: object) => void) {
   let closed = false;
   let nextID = 0;
   let eventID = 0;
@@ -11,7 +11,7 @@ export function createRuneTransport(send: (message: object) => void) {
     // An overflowing transport must fail the conversation rather than lose an ordered reply.
     const frame = encoder.encode(`data: ${JSON.stringify(value)}\n\n`);
     if (frame.length > 2_097_152 || (events.desiredSize ?? 0) < frame.length) {
-      events.error(new Error("Rune Converse event buffer exceeded its limit"));
+      events.error(new Error("Desktop Converse event buffer exceeded its limit"));
       events = undefined;
       return;
     }
@@ -20,11 +20,11 @@ export function createRuneTransport(send: (message: object) => void) {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
-    if (closed || url.origin !== "http://rune.invalid")
-      throw new Error("Rune transport unavailable");
+    if (closed || url.origin !== "http://desktop.invalid")
+      throw new Error("Desktop transport unavailable");
     request.signal.throwIfAborted();
     if (url.pathname === "/api/event") {
-      if (events) throw new Error("Rune event transport is already subscribed");
+      if (events) throw new Error("Desktop event transport is already subscribed");
       const stream = new ReadableStream<Uint8Array>(
         {
           start(controller) {
@@ -42,14 +42,14 @@ export function createRuneTransport(send: (message: object) => void) {
     }
     const body = request.body ? JSON.parse(await request.text()) : undefined;
     request.signal.throwIfAborted();
-    if (closed || requests.size >= 64) throw new Error("Rune request transport unavailable");
+    if (closed || requests.size >= 64) throw new Error("Desktop request transport unavailable");
     const id = ++nextID;
     return new Promise<Response>((resolve, reject) => {
       const finish = (response?: Response) => {
         requests.delete(id);
         request.signal.removeEventListener("abort", cancel);
         if (response) resolve(response);
-        else reject(request.signal.reason ?? new Error("Rune transport closed"));
+        else reject(request.signal.reason ?? new Error("Desktop transport closed"));
       };
       const cancel = () => finish();
       requests.set(id, finish);
@@ -84,13 +84,13 @@ export function createRuneTransport(send: (message: object) => void) {
           return true;
         }
         case "connected":
-          event({ id: `rune-${++eventID}`, type: "server.connected", data: {} });
+          event({ id: `desktop-${++eventID}`, type: "server.connected", data: {} });
           return true;
         case "disconnected":
           if (events)
             events.error(
               new Error(
-                "Rune lost the selected server's event stream; start a new conversation to reconnect",
+                "Desktop lost the selected server's event stream; start a new conversation to reconnect",
               ),
             );
           events = undefined;
@@ -104,7 +104,7 @@ export function createRuneTransport(send: (message: object) => void) {
           )
             return true;
           event({
-            id: `rune-${++eventID}`,
+            id: `desktop-${++eventID}`,
             type: message.eventType,
             data: message.data,
             ...(typeof message.directory === "string"
