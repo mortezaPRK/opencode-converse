@@ -32,6 +32,33 @@ pub struct Settings {
     /// Whether an agent's reply that addresses another agent is relayed to that agent.
     #[serde(default)]
     pub agent_chat: Option<AgentChatSetting>,
+    /// Loopback audio pipe of a remote host. Present exactly in `run --headless`.
+    #[serde(default)]
+    pub headless_audio: Option<HeadlessAudioSetting>,
+}
+
+/// Only a local loopback port and the per-process pipe nonce; never a server address
+/// or credential.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadlessAudioSetting {
+    pub port: u16,
+    pub token: String,
+}
+
+impl std::fmt::Debug for HeadlessAudioSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeadlessAudioSetting")
+            .field("port", &self.port)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl HeadlessAudioSetting {
+    fn valid(&self) -> bool {
+        self.port > 0 && self.token.len() == 64 && self.token.bytes().all(|b| b.is_ascii_hexdigit())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -195,6 +222,13 @@ impl Host {
                     .is_some_and(|list| !valid_participants(list))
                 {
                     return Err("Invalid participants");
+                }
+                if settings
+                    .headless_audio
+                    .as_ref()
+                    .is_some_and(|audio| !audio.valid())
+                {
+                    return Err("Invalid headless audio settings");
                 }
             }
             Self::ReplyDelta {
@@ -398,6 +432,50 @@ mod tests {
         ] {
             let message: Host = serde_json::from_str(value).unwrap();
             assert!(message.validate().is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn headless_audio_setting_is_validated() {
+        let token = "0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdefABCD";
+        assert_eq!(token.len(), 64);
+        let init = |audio: &str| -> Result<Host, serde_json::Error> {
+            serde_json::from_str(&format!(
+                r#"{{"type":"init","protocol":4,"settings":{{"headlessAudio":{audio}}}}}"#
+            ))
+        };
+        let valid = init(&format!(r#"{{"port":4242,"token":"{token}"}}"#)).unwrap();
+        assert!(valid.validate().is_ok());
+        let Host::Init { settings, .. } = valid else {
+            unreachable!()
+        };
+        let audio = settings.headless_audio.unwrap();
+        assert_eq!((audio.port, audio.token.as_str()), (4242, token));
+        assert!(!format!("{audio:?}").contains(token));
+        let default: Host =
+            serde_json::from_str(r#"{"type":"init","protocol":4,"settings":{}}"#).unwrap();
+        let Host::Init { settings, .. } = default else {
+            unreachable!()
+        };
+        assert!(settings.headless_audio.is_none());
+        for bad in [
+            format!(r#"{{"port":0,"token":"{token}"}}"#),
+            format!(r#"{{"port":1,"token":"{}"}}"#, &token[1..]),
+            format!(r#"{{"port":1,"token":"{token}0"}}"#),
+            format!(r#"{{"port":1,"token":"{}g"}}"#, &token[1..]),
+            r#"{"port":1,"token":""}"#.to_string(),
+        ] {
+            assert!(init(&bad).unwrap().validate().is_err(), "{bad}");
+        }
+        for bad in [
+            r#"{"port":65536,"token":"00"}"#,
+            r#"{"port":-1,"token":"00"}"#,
+            r#"{"port":1}"#,
+            r#"{"token":"00"}"#,
+            r#"{"port":1,"token":"00","host":"example.com"}"#,
+            r#"{"port":1,"token":"00","url":"http://x"}"#,
+        ] {
+            assert!(init(bad).is_err(), "{bad}");
         }
     }
 

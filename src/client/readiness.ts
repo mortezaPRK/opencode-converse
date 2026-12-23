@@ -26,7 +26,7 @@ function abortable<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
 
 /** Location plugins load lazily. Readiness and safe hello share one fixed budget. */
 export async function waitForConverse(
-  client: OpenCodeClient,
+  pluginAPI: Pick<OpenCodeClient["plugin"], "list">,
   directory: string,
   hello: (signal: AbortSignal) => Promise<{ protocol: 5 }>,
   lifetime: AbortSignal,
@@ -48,7 +48,7 @@ export async function waitForConverse(
     while (true) {
       signal.throwIfAborted();
       const listed = await abortable(
-        client.plugin.list({ location: { directory } }, { signal }),
+        pluginAPI.list({ location: { directory } }, { signal }),
         signal,
       );
       const plugin = listed.data.find((entry) => entry.id === "converse");

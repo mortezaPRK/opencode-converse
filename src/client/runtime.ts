@@ -37,9 +37,10 @@ export function runtimeEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS
 
 export function localSettings(value: unknown): LocalSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const input = value as Record<string, unknown>;
   const result: LocalSettings = {};
   for (const key of ["inputDevice", "outputDevice"] as const) {
-    const item = (value as Record<string, unknown>)[key];
+    const item = input[key];
     if (
       typeof item === "string" &&
       item.length > 0 &&
@@ -48,6 +49,20 @@ export function localSettings(value: unknown): LocalSettings {
       !/\p{Cc}/u.test(item)
     )
       result[key] = item;
+  }
+  const headless = input.headlessAudio;
+  if (headless && typeof headless === "object" && !Array.isArray(headless)) {
+    const { port, token } = headless as Record<string, unknown>;
+    if (
+      typeof port === "number" &&
+      Number.isInteger(port) &&
+      port >= 1 &&
+      port <= 65535 &&
+      typeof token === "string" &&
+      token.length === 64 &&
+      !/[^0-9a-f]/iu.test(token)
+    )
+      result.headlessAudio = { port, token };
   }
   return result;
 }
@@ -150,6 +165,7 @@ export interface Runtime {
 }
 export interface RuntimeOptions {
   settings: LocalSettings;
+  args?: string[];
   /** Installed engine executable. Required unless `spawn` is supplied. */
   executable?: string;
   /** Server-authoritative inference tuning. */
@@ -168,9 +184,11 @@ const requireExecutable = (path: string | undefined): string => {
 };
 
 export function startRuntime(options: RuntimeOptions): Runtime {
+  const args = options.args ?? ["run"];
+  const { headlessAudio, ...deviceSettings } = localSettings(options.settings);
   const child = options.spawn
     ? options.spawn()
-    : spawn(requireExecutable(options.executable), ["run"], {
+    : spawn(requireExecutable(options.executable), args, {
         stdio: "pipe",
         windowsHide: true,
         env: runtimeEnvironment(),
@@ -310,7 +328,8 @@ export function startRuntime(options: RuntimeOptions): Runtime {
             type: "init",
             protocol: PROTOCOL_VERSION,
             settings: {
-              ...localSettings(options.settings),
+              ...deviceSettings,
+              ...(args.includes("--headless") && headlessAudio ? { headlessAudio } : {}),
               ...runtimeSettings(options.runtime),
             },
           });
