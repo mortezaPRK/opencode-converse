@@ -166,7 +166,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ "$MODE" != stable ]; then git switch --detach; fi
           git add package.json package-lock.json native/Cargo.toml native/Cargo.lock \
-            src/client/engine.ts assets/engines.json
+            src/client/engine.ts assets/engines.json gui/plugin.toml
           git commit -m "Release v$VERSION"
           git tag -a "$TAG" -m "Release v$VERSION"
           if [ "$MODE" = stable ]; then

@@ -49,6 +49,14 @@ Engines are published for macOS on Apple silicon, Linux x64 and Windows x64.
 Linux needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 or later) and
 ALSA (`libasound2`). Windows needs the Microsoft Visual C++ x64 Redistributable.
 
+### OpenCode Desktop
+
+The same package carries Desktop's UI; there is no separate install. Add the package to
+`opencode.jsonc` as above, restart OpenCode Desktop, and **Enable** the Converse plugin
+when Desktop asks (again after each upgrade). Then run **Converse: start conversation**
+from the command palette inside a session. It needs a current OpenCode Desktop (plugin
+contract 1.22) and Node.js 22 or newer on your `PATH`. See [Desktop](docs/desktop.md).
+
 ## Design
 
 - Rust owns capture, transcription, synthesis, turn-taking, speech shaping, and
