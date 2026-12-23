@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { EventEmitter, on, once } from "node:events";
-import { request } from "node:http";
+import { createServer as createHttpServer, request, Server } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { ALREADY_RUNNING, acquireConversationLock } from "../dist/client/lock.js";
 import { parseRealtimeBridgeConfig } from "../dist/config.js";
 import plugin from "../dist/index.js";
-import { registerRealtimeHandler } from "../dist/realtime/index.js";
+import { bridgeSecret, registerRealtimeHandler } from "../dist/realtime/index.js";
 import { WORKER_UPDATE_MARKER } from "../dist/rpc.js";
 import { parseOptions, Supervisor, SUPERVISOR_KEY } from "../dist/supervisor.js";
 
@@ -128,7 +128,7 @@ function runtimeFixture() {
   };
 }
 
-async function realtimeFixture(t, auth = "none", state = undefined) {
+async function realtimeFixture(t, auth = "none", state = undefined, sharePort = false) {
   const sdk = sdkFixture();
   const runtime = runtimeFixture();
   const supervisor = new Supervisor(sdk.ctx, parseOptions(SUPERVISOR_OPTIONS));
@@ -136,6 +136,7 @@ async function realtimeFixture(t, auth = "none", state = undefined) {
     host: HOST,
     port: 0,
     auth,
+    sharePort,
     ctx: sdk.ctx,
     supervisor,
     packageRoot: ".",
@@ -233,7 +234,8 @@ function openSocket(baseURL, options) {
 async function mint(baseURL, input) {
   const response = await fetch(new URL(SECRET_PATH, baseURL), {
     method: "POST",
-    ...(input && { headers: { "content-type": "application/json" }, body: JSON.stringify(input) }),
+    headers: { authorization: `Bearer ${bridgeSecret()}` },
+    ...(input && { body: JSON.stringify(input) }),
     signal: wait(),
   });
   assert.equal(response.status, 200);
@@ -372,7 +374,13 @@ async function responseDone(ws, id, status) {
 }
 
 test("realtime options default to disabled and validate the bind address and public API URL", () => {
-  const defaults = { enabled: false, host: HOST, port: 8765, auth: "ephemeral" };
+  const defaults = {
+    enabled: false,
+    host: HOST,
+    port: 8765,
+    auth: "ephemeral",
+    sharePort: false,
+  };
   assert.deepEqual(parseOptions({}), { runtime: {} });
   assert.equal(parseRealtimeBridgeConfig(undefined), undefined);
   assert.deepEqual(parseOptions({ realtimeBridge: {} }), { realtimeBridge: defaults, runtime: {} });
@@ -393,6 +401,7 @@ test("realtime options default to disabled and validate the bind address and pub
       host: "::1",
       port: 0,
       auth: "none",
+      sharePort: false,
       publicBaseURL: "https://converse.example/v1",
     },
   );
@@ -403,6 +412,7 @@ test("realtime options default to disabled and validate the bind address and pub
     port: [-1, 2.5, 65536, "8765", NaN],
     host: ["", "  ", "local host", "host:43", "http://localhost", "127.0.0.1\n", 42],
     auth: ["bearer", true, null],
+    sharePort: [1, "true", null],
     publicBaseURL: [
       "",
       "/v1",
@@ -417,6 +427,11 @@ test("realtime options default to disabled and validate the bind address and pub
     for (const value of invalid)
       assert.throws(() => parseRealtimeBridgeConfig({ [key]: value }), new RegExp(key));
   }
+  assert.equal(parseRealtimeBridgeConfig({ sharePort: true }).sharePort, true);
+  assert.throws(
+    () => parseRealtimeBridgeConfig({ sharePort: true, auth: "none" }),
+    /sharePort requires auth/,
+  );
   for (const value of [null, [], true])
     assert.throws(() => parseRealtimeBridgeConfig(value), /Expected an object/);
   assert.throws(
@@ -450,7 +465,7 @@ test("plugin locations share the Realtime listener and hand off new sessions on 
     transports: ["websocket"],
     auth: "ephemeral",
   });
-  assert.equal(models[0].settings.baseURL, `${origin}/v1`);
+  assert.deepEqual(models[0].settings, { baseURL: `${origin}/v1`, apiKey: bridgeSecret() });
   const firstSecret = await mint(origin);
   const firstSocket = openSocket(origin, [
     "realtime",
@@ -519,6 +534,78 @@ test("separately loaded Realtime server modules reuse the process listener", asy
   assert.equal(registration.url, server.url);
   await server.unregister();
   await mint(registration.url);
+});
+
+test("sharePort answers only the Realtime paths on a server that was already listening", async (t) => {
+  const hits = [];
+  const host = createHttpServer((req, res) => {
+    hits.push(req.url);
+    res.writeHead(204).end();
+  });
+  host.on("upgrade", (req, socket) => {
+    hits.push(`upgrade ${req.url}`);
+    socket.end("HTTP/1.1 418 Host\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  });
+  host.listen(0, HOST);
+  await once(host, "listening", { signal: wait() });
+  t.after(() => {
+    host.close();
+    host.closeAllConnections();
+  });
+  const origin = `http://${HOST}:${host.address().port}`;
+  const status = async (path, init) =>
+    (await fetch(new URL(path, origin), { ...init, signal: wait() })).status;
+  const emit = Server.prototype.emit;
+
+  const { server } = await realtimeFixture(t, "ephemeral", undefined, true);
+  assert.equal(await status(SECRET_PATH, { method: "POST" }), 401);
+  assert.equal(await upgradeStatus(origin), 401);
+  assert.equal(await status(REALTIME_PATH), 426);
+  const { value } = await mint(origin);
+  const ws = openSocket(origin, { headers: { Authorization: `Bearer ${value}` } });
+  await ws.next("session.created");
+  assert.deepEqual(hits, []);
+
+  // The bridge's own port keeps working, and everything else still reaches the host.
+  await mint(server.url);
+  assert.equal(await status("/api/info"), 204);
+  assert.equal(await status(`${REALTIME_PATH}/other`), 204);
+  assert.deepEqual(hits.splice(0), ["/api/info", `${REALTIME_PATH}/other`]);
+
+  // A later wrapper stays in place when we leave; ours then only passes through.
+  const ours = Server.prototype.emit;
+  const wrapper = function (...args) {
+    return ours.apply(this, args);
+  };
+  Server.prototype.emit = wrapper;
+  t.after(() => {
+    delete Server.prototype.emit;
+  });
+  await server.unregister();
+  assert.equal((await ws.closed).code, 1001);
+  assert.equal(Server.prototype.emit, wrapper);
+  assert.equal(await status(SECRET_PATH, { method: "POST" }), 204);
+  assert.equal(await upgradeStatus(origin), 418);
+  assert.deepEqual(hits, [SECRET_PATH, `upgrade ${REALTIME_PATH}`]);
+
+  delete Server.prototype.emit;
+  const again = await realtimeFixture(t, "ephemeral", undefined, true);
+  assert.notEqual(Server.prototype.emit, emit);
+  await again.server.unregister();
+  assert.equal(Server.prototype.emit, emit);
+});
+
+test("only OpenCode's key can request client secrets", async (t) => {
+  const { server } = await realtimeFixture(t, "ephemeral");
+  for (const headers of [{}, { authorization: "Bearer converse-local" }]) {
+    const response = await fetch(new URL(SECRET_PATH, server.url), {
+      method: "POST",
+      headers,
+      signal: wait(),
+    });
+    assert.equal(response.status, 401);
+  }
+  await mint(server.url);
 });
 
 test("ephemeral client secrets honor their TTL and only admit one bearer-authenticated upgrade", async (t) => {

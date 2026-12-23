@@ -30,6 +30,8 @@ export interface RealtimeBridgeConfig {
   readonly port: number;
   readonly publicBaseURL?: string;
   readonly auth: RealtimeAuth;
+  /** Also answer on OpenCode's own port, so clients need no second one. */
+  readonly sharePort: boolean;
 }
 
 /** Voices shipped with the engine, in assignment order for agents that name none. */
@@ -115,8 +117,14 @@ export function nonempty(value: unknown): string {
 export function parseRealtimeBridgeConfig(value: unknown): RealtimeBridgeConfig | undefined {
   if (value === undefined) return undefined;
   const input = object(value);
-  keys(input, ["enabled", "host", "port", "publicBaseURL", "auth"]);
-  const { enabled = false, host = "127.0.0.1", port = 8765, auth = "ephemeral" } = input;
+  keys(input, ["enabled", "host", "port", "publicBaseURL", "auth", "sharePort"]);
+  const {
+    enabled = false,
+    host = "127.0.0.1",
+    port = 8765,
+    auth = "ephemeral",
+    sharePort = false,
+  } = input;
   if (typeof enabled !== "boolean") throw new Error("realtimeBridge.enabled must be a boolean");
   if (typeof host !== "string" || (!/^[A-Za-z0-9.-]+$/u.test(host) && !isIPv6(host)))
     throw new Error("realtimeBridge.host must be a hostname or IP address");
@@ -124,6 +132,9 @@ export function parseRealtimeBridgeConfig(value: unknown): RealtimeBridgeConfig 
     throw new Error("realtimeBridge.port must be an integer between 0 and 65535");
   if (auth !== "ephemeral" && auth !== "none")
     throw new Error('realtimeBridge.auth must be "ephemeral" or "none"');
+  if (typeof sharePort !== "boolean") throw new Error("realtimeBridge.sharePort must be a boolean");
+  if (sharePort && auth === "none")
+    throw new Error('realtimeBridge.sharePort requires auth "ephemeral"');
   let publicBaseURL: string | undefined;
   if (enabled || input.publicBaseURL !== undefined) {
     try {
@@ -137,7 +148,14 @@ export function parseRealtimeBridgeConfig(value: unknown): RealtimeBridgeConfig 
       );
     }
   }
-  return { enabled, host, port, auth, ...(publicBaseURL === undefined ? {} : { publicBaseURL }) };
+  return {
+    enabled,
+    host,
+    port,
+    auth,
+    sharePort,
+    ...(publicBaseURL === undefined ? {} : { publicBaseURL }),
+  };
 }
 
 export function isAbsolutePath(value: string, platform: string): boolean {
