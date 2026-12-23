@@ -109,7 +109,7 @@ function server(directory, changed) {
           assert.equal(input, undefined);
           checkLocation(options);
           calls.push({ method: "hello" });
-          return { protocol: 4 };
+          return { protocol: 5 };
         },
         start: async (input, options) => {
           checkLocation(options);
