@@ -33,7 +33,7 @@ async function deadline(promise, description, milliseconds = 5000) {
   }
 }
 
-/** Only the server is fake. Its inbox, event ordering, and RPC signatures match SDK 2.3.0. */
+/** Only the server is fake. Its inbox, event ordering, and RPC signatures match SDK 2.6.7. */
 function server(directory, changed) {
   const calls = [];
   const pending = [];

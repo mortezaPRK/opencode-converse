@@ -75,8 +75,8 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@opencode/client": "2.3.0",
-    "@opencode/plugin": "2.3.0",
+    "@opencode/client": "2.6.7",
+    "@opencode/plugin": "2.6.7",
     "effect": "4.1.0"
   },
   "devDependencies": {
