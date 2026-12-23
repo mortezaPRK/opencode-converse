@@ -4,6 +4,7 @@ mod audio;
 mod chain;
 mod controller;
 mod generation;
+mod intent;
 mod inventory;
 mod models;
 mod paths;
@@ -198,6 +199,7 @@ struct FixtureSink {
     voice: String,
     finish: Option<u64>,
     paused: bool,
+    held: bool,
     trace: bool,
     #[cfg(test)]
     played: Vec<String>,
@@ -214,7 +216,7 @@ impl FixtureSink {
                 self.voice.clear();
             }
             Action::Voice(voice) => self.voice = voice,
-            Action::UserActivity(id) => self.fence.acknowledge_user_activity(id),
+            Action::Hold(on) => self.held = on,
             Action::Speak(text) => {
                 if self.jobs.len() < MAX_SPEECH_JOBS {
                     if let Some(token) = self.fence.token(epoch) {
@@ -232,7 +234,7 @@ impl FixtureSink {
                 }
             }
             Action::Finish => self.finish = Some(epoch),
-            Action::Mute(_) => {}
+            Action::Mute(_) => self.held = false,
             Action::Pause(on) => self.paused = on,
         }
         Ok(())
@@ -243,7 +245,7 @@ impl FixtureSink {
         })
     }
     fn tick_with(&mut self, mut trace: impl FnMut(&str, &str)) -> Option<u64> {
-        if self.paused {
+        if self.paused || self.held {
             return None;
         }
         if let Some((epoch, token, text, voice)) = self.jobs.pop_front() {
@@ -807,7 +809,7 @@ mod tests {
             fixture
                 .action(Action::Speak("Capture-fenced chunk.".into()), 2)
                 .unwrap();
-            fixture.fence.invalidate(1);
+            fixture.action(Action::Hold(true), 2).unwrap();
             assert!(fixture
                 .tick_with(|text, voice| traces.push(fixture_trace(text, voice)))
                 .is_none());
@@ -870,6 +872,12 @@ mod tests {
             self.controller.hearing(id, &mut self.out, &mut actions);
             self.apply(actions);
         }
+        fn transcript(&mut self, id: u64, text: &str) {
+            let mut actions = vec![];
+            self.controller
+                .transcript(id, text.into(), &mut self.out, &mut actions);
+            self.apply(actions);
+        }
         fn tick(&mut self) {
             if let Some(epoch) = self.backend.fixture.tick() {
                 if epoch == self.backend.epoch && self.backend.can_drain(epoch) {
@@ -894,8 +902,7 @@ mod tests {
     fn announcement_fixture_schedules_sanitized_audio_only_after_idle() {
         let mut f = SpeechFixture::new();
         f.user(1);
-        f.controller
-            .transcript(1, "user request".into(), &mut vec![], &mut vec![]);
+        f.transcript(1, "user request");
         f.announcement("a", "Worker **finished** safely.\n```\nsecret();\n```\n");
         f.tick();
         assert!(f.backend.fixture.played.is_empty());
@@ -906,18 +913,19 @@ mod tests {
         f.tick();
         assert!(f.backend.fixture.played.is_empty()); // drain schedules; does not yet play
         f.tick();
-        assert_eq!(f.backend.fixture.played, ["Worker finished safely."]);
+        f.tick();
+        let spoken = ["Worker finished safely.", "There's some code on screen."];
+        assert_eq!(f.backend.fixture.played, spoken);
         f.announcement("a", "Do not repeat.");
         f.tick();
-        assert_eq!(f.backend.fixture.played.len(), 1);
+        assert_eq!(f.backend.fixture.played, spoken);
     }
     #[test]
     fn clipped_replacement_preserves_one_played_notice_and_the_turn_budget() {
         for replacements in [1, 3] {
             let mut f = SpeechFixture::new();
             f.user(1);
-            f.controller
-                .transcript(1, "user request".into(), &mut vec![], &mut vec![]);
+            f.transcript(1, "user request");
             f.host(Host::ReplyDelta {
                 turn: 1,
                 speaker: "a1".into(),
@@ -968,8 +976,7 @@ mod tests {
         for mute in [false, true] {
             let mut f = SpeechFixture::new();
             f.user(1);
-            f.controller
-                .transcript(1, "user request".into(), &mut vec![], &mut vec![]);
+            f.transcript(1, "user request");
             f.host(Host::ReplyDelta {
                 turn: 1,
                 speaker: "a1".into(),
@@ -997,6 +1004,42 @@ mod tests {
             }
             assert!(f.backend.fixture.played.is_empty());
         }
+    }
+    #[test]
+    fn a_listening_noise_only_holds_the_voice() {
+        let mut f = SpeechFixture::new();
+        f.user(1);
+        f.transcript(1, "user request");
+        let reply = |id: &str, text: &str| Host::ReplyEnd {
+            turn: 1,
+            speaker: "a1".into(),
+            reply: id.into(),
+            text: text.into(),
+        };
+        f.host(reply(
+            "one",
+            "The first part is here. The second part follows.",
+        ));
+        f.tick();
+        f.user(2);
+        // The reply goes on behind the hold and even completes.
+        f.host(Host::TurnEnd {
+            turn: 1,
+            reason: protocol::Reason::Completed,
+        });
+        for _ in 0..5 {
+            f.tick();
+        }
+        assert_eq!(f.backend.fixture.played, ["The first part is here."]);
+        f.transcript(2, "Mhm.");
+        for _ in 0..5 {
+            f.tick();
+        }
+        assert_eq!(
+            f.backend.fixture.played,
+            ["The first part is here.", "The second part follows."]
+        );
+        assert!(!f.out.iter().any(|e| matches!(e, Engine::Interrupt { .. })));
     }
     #[test]
     fn fixture_pause_holds_queued_speech_until_resume() {
@@ -1028,8 +1071,7 @@ mod tests {
         assert_eq!(f.backend.fixture.played, ["A queued worker update."]);
 
         f.user(2);
-        f.controller
-            .transcript(2, "user request".into(), &mut vec![], &mut vec![]);
+        f.transcript(2, "user request");
         f.host(Host::TurnEnd {
             turn: 1,
             reason: protocol::Reason::Failed,
@@ -1057,8 +1099,7 @@ mod tests {
             f.tick();
         }
         assert_eq!(f.backend.fixture.played, ["First chunk is audible."]);
-        f.controller
-            .transcript(1, "new user request".into(), &mut vec![], &mut vec![]);
+        f.transcript(1, "new user request");
         f.host(Host::TurnEnd {
             turn: 1,
             reason: protocol::Reason::Completed,
@@ -1100,26 +1141,21 @@ mod tests {
         let mut f = SpeechFixture::new();
         f.announcement("current", "Current announcement starts here.");
         f.announcement("pending", "Stale pending announcement must not play.");
-        let epoch = f.backend.epoch;
         // Capture detected activity; Hearing is still behind an older Drained in the bus.
-        f.backend.fixture.fence.invalidate(1);
+        f.apply(vec![Action::Hold(true)]);
         assert!(f.backend.fixture.tick().is_none());
-        assert!(!f.backend.can_drain(epoch));
-        // Even if main checked Drained just before capture invalidated, the actions
-        // it computed must not clear the capture fence or enqueue playable speech.
+        // The announcement that Drained schedules must stay behind the hold.
         let mut actions = vec![];
         f.controller.drained(&mut vec![], &mut actions);
         f.apply(actions);
-        assert!(!f.backend.can_drain(f.backend.epoch));
         f.tick();
         assert!(f.backend.fixture.played.is_empty());
-        f.user(1); // Only this acknowledges the pending Hearing fence.
+        f.user(1);
         for _ in 0..5 {
             f.tick();
         }
         assert!(f.backend.fixture.played.is_empty());
-        f.controller
-            .transcript(1, "fresh user prompt".into(), &mut vec![], &mut vec![]);
+        f.transcript(1, "fresh user prompt");
         f.host(Host::ReplyEnd {
             turn: 1,
             speaker: "a1".into(),
@@ -1148,8 +1184,7 @@ mod tests {
                 f.announcement("large", &text);
             } else {
                 f.user(1);
-                f.controller
-                    .transcript(1, "user".into(), &mut vec![], &mut vec![]);
+                f.transcript(1, "user");
                 let message = Host::ReplyEnd {
                     turn: 1,
                     speaker: "a1".into(),
@@ -1182,8 +1217,7 @@ mod tests {
         }
         let mut f = SpeechFixture::new();
         f.user(1);
-        f.controller
-            .transcript(1, "user".into(), &mut vec![], &mut vec![]);
+        f.transcript(1, "user");
         for i in 0..300 {
             f.host(Host::ReplyEnd {
                 turn: 1,

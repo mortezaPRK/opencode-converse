@@ -88,6 +88,8 @@ struct Playback {
     voice: String,
     /// Kept here so a pause requested before the device opens still applies.
     paused: bool,
+    /// The user is being heard; output is silent until the controller knows what was said.
+    held: bool,
     /// Device totals at the last cancellation; progress is reported relative to it.
     base: ve_audio::PlaybackProgress,
     /// Text sent to synthesis this reply with the generated-audio offset (ms) at which each
@@ -98,6 +100,14 @@ struct Playback {
 }
 
 impl Playback {
+    fn silent(&self) -> bool {
+        self.paused || self.held
+    }
+    fn apply_silence(&self) {
+        if let Some(audio) = &self.audio {
+            audio.set_paused(self.silent());
+        }
+    }
     fn voice_or_default(&self) -> String {
         if self.voice.is_empty() {
             "default".into()
@@ -559,9 +569,7 @@ impl Backend {
                 };
                 let mut playback = state.lock().unwrap();
                 playback.audio = Some(audio.clone());
-                if playback.paused {
-                    audio.set_paused(true);
-                }
+                playback.apply_silence();
                 drop(playback);
                 // Only this manager owns the microphone stream. Mute drops it;
                 // unmute creates a fresh stream, independently of output/models.
@@ -707,28 +715,28 @@ impl Backend {
                                 let state = input_state.lock().unwrap();
                                 barge_guard(
                                     strict_start(
-                                        state.paused,
+                                        state.silent(),
                                         input_audio.output_queued_frames() > 0,
                                         state.generation.busy(),
                                     ),
-                                    echo_cancellation,
+                                    echo_cancellation || headless,
                                 )
                             };
                             for event in detector.feed(&frame, guard)? {
                                 match event {
                                     turn::TurnEvent::SpeechStart => {
                                         capture_id += 1;
-                                        // Invalidate synthesis immediately, before the stdio controller wakes.
+                                        // Go silent immediately, before the stdio controller wakes.
                                         let mut state = input_state.lock().unwrap();
                                         // Serialize with mute's epoch change/reset so a
-                                        // discarded Hearing can never leave playback blocked.
+                                        // discarded Hearing can never leave playback held.
                                         if mute.load(Ordering::Acquire)
                                             || input_epoch.load(Ordering::Acquire) != epoch
                                         {
                                             continue;
                                         }
-                                        state.generation.invalidate(capture_id);
-                                        state.audio.as_ref().unwrap().flush_output();
+                                        state.held = true;
+                                        state.apply_silence();
                                         drop(state);
                                         open_hearing = Some(capture_id);
                                         send(
@@ -946,12 +954,11 @@ impl Backend {
                 state.chunk_bytes = 0;
                 state.chunks_overflowed = false;
             }
-            Action::UserActivity(id) => self
-                .playback
-                .lock()
-                .unwrap()
-                .generation
-                .acknowledge_user_activity(id),
+            Action::Hold(on) => {
+                let mut state = self.playback.lock().unwrap();
+                state.held = on;
+                state.apply_silence();
+            }
             Action::Mute(on) => {
                 let mut state = self.playback.lock().unwrap();
                 self.muted.store(on, Ordering::Release);
@@ -961,6 +968,8 @@ impl Backend {
                 state.generation = Default::default();
                 state.generation.cancel(epoch);
                 state.voice.clear();
+                state.held = false;
+                state.apply_silence();
             }
             Action::Voice(voice) => self.playback.lock().unwrap().voice = voice,
             Action::Speak(text) => {
@@ -1005,9 +1014,7 @@ impl Backend {
             Action::Pause(on) => {
                 let mut state = self.playback.lock().unwrap();
                 state.paused = on;
-                if let Some(audio) = &state.audio {
-                    audio.set_paused(on);
-                }
+                state.apply_silence();
             }
         }
         Ok(())
@@ -1360,7 +1367,8 @@ mod tests {
             health: Arc::new(AtomicBool::new(false)),
             pending_finish: Arc::new(AtomicU64::new(0)),
         };
-        backend.playback.lock().unwrap().generation.invalidate(7);
+        // Capture held the output, but its Hearing event is discarded by the mute.
+        backend.playback.lock().unwrap().held = true;
         backend.action(Action::Cancel, 1).unwrap();
         backend.action(Action::Mute(true), 1).unwrap();
         backend.action(Action::Mute(false), 1).unwrap();
@@ -1374,6 +1382,7 @@ mod tests {
             .generation
             .token(1)
             .is_some());
+        assert!(!backend.playback.lock().unwrap().silent());
     }
     #[test]
     fn blocked_asr_is_bounded_and_mute_discards_its_result() {

@@ -88,6 +88,11 @@ export type EngineMessage =
       /** Spoken text heard before the cut-off (bounded). Transcript only, never agent context. */
       heard?: string;
     }
+  | {
+      type: "command";
+      /** A spoken command the engine handled: the voice already stopped, or the user hung up. */
+      command: "stop" | "hang_up";
+    }
   | { type: "error"; code: string; message: string; fatal: boolean };
 
 export type HostMessage =

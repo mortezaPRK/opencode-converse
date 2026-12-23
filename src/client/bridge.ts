@@ -1016,10 +1016,7 @@ export function createBridge(options: BridgeOptions) {
   const onMessage = (message: EngineMessage) => {
     if (closed) return;
     if (message.type === "status") {
-      if (
-        status !== message.state &&
-        (message.state === "hearing" || message.state === "muted" || status === "muted")
-      )
+      if (status !== message.state && (message.state === "muted" || status === "muted"))
         newActivity();
       status = message.state;
       speaker = roster.find((p) => p.id === message.speaker)?.name ?? null;
@@ -1028,6 +1025,11 @@ export function createBridge(options: BridgeOptions) {
     if (message.type === "idle") {
       engineIdle = message.idle;
       syncIdle(undefined, message.idle);
+    }
+    if (message.type === "command") {
+      newActivity();
+      if (message.command === "hang_up") void stop().catch(options.onError);
+      return;
     }
     if (message.type === "error" && !message.fatal) options.onError(new Error(message.message));
     if (message.type === "prompt") {

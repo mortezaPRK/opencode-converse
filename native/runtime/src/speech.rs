@@ -7,12 +7,17 @@ const MAX_CHUNK_WORDS: usize = 40;
 /// The first chunk of a reply may end at the first clause boundary once it holds
 /// this many words, so synthesis can start before a whole sentence has arrived.
 const MIN_FIRST_CLAUSE_WORDS: usize = 4;
+/// Longer inline code is mentioned instead of read out.
+const MAX_SPOKEN_CODE_CHARS: usize = 40;
 
 pub struct Speech {
     raw: String,
     pending: String,
     fence: Option<(char, usize)>,
     inline: Option<usize>,
+    /// Start of the open inline code, at most one character over the spoken limit.
+    code: String,
+    block_mentioned: bool,
     line_start: bool,
     quote_prefix: bool,
     emitted: bool,
@@ -25,6 +30,8 @@ impl Default for Speech {
             pending: String::new(),
             fence: None,
             inline: None,
+            code: String::new(),
+            block_mentioned: false,
             line_start: true,
             quote_prefix: true,
             emitted: false,
@@ -71,6 +78,7 @@ impl Speech {
                 && !(delimiter == Some('`') && trimmed[run..].contains('`'))
             {
                 self.fence = Some((delimiter.unwrap(), run));
+                self.mention_block();
                 self.line_start = true;
                 self.quote_prefix = true;
                 return;
@@ -81,6 +89,21 @@ impl Speech {
         }
         self.line_start = true;
         self.quote_prefix = true;
+    }
+
+    fn mention_block(&mut self) {
+        if std::mem::replace(&mut self.block_mentioned, true) {
+            return;
+        }
+        let end = self.pending.trim_end().len();
+        self.pending.truncate(end);
+        if self.pending.ends_with(char::is_alphanumeric) {
+            self.pending.push('.');
+        }
+        if !self.pending.is_empty() {
+            self.pending.push(' ');
+        }
+        self.pending.push_str("There's some code on screen. ");
     }
 
     /// Consume only complete delimiters/links/tags; ordinary prose can always
@@ -97,14 +120,20 @@ impl Speech {
                 }
                 if self.inline == Some(run) {
                     self.inline = None;
+                    self.pending
+                        .push_str(&spoken_code(&std::mem::take(&mut self.code)));
                 } else if self.inline.is_none() {
                     self.inline = Some(run);
+                    self.code.clear();
                 }
                 pos += run;
                 self.quote_prefix = false;
                 continue;
             }
             if self.inline.is_some() {
+                if self.code.chars().count() <= MAX_SPOKEN_CODE_CHARS {
+                    self.code.push(c);
+                }
                 pos += c.len_utf8();
                 self.quote_prefix = false;
                 continue;
@@ -317,6 +346,36 @@ impl Speech {
             self.pending.drain(..processed);
         }
     }
+}
+
+/// Inline code as a person would say it: file names without their folders, no symbols.
+fn spoken_code(code: &str) -> String {
+    if code.contains("://") {
+        return "a link".into();
+    }
+    if code.chars().count() > MAX_SPOKEN_CODE_CHARS {
+        return "some code".into();
+    }
+    let mut out = String::new();
+    for word in code.split_whitespace() {
+        let name = word
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .unwrap_or("");
+        let chars: Vec<char> = name.chars().collect();
+        out.push(' ');
+        for (i, c) in chars.iter().enumerate() {
+            let next = chars.get(i + 1).copied().unwrap_or(' ');
+            let previous = i.checked_sub(1).map_or(' ', |at| chars[at]);
+            match c {
+                _ if c.is_alphanumeric() => out.push(*c),
+                '.' if previous.is_ascii_digit() && next.is_ascii_digit() => out.push('.'),
+                '.' if next.is_alphanumeric() => out.push_str(" dot "),
+                _ => out.push(' '),
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn complete_lines(raw: &mut String, mut line: impl FnMut(&str)) {
@@ -581,7 +640,8 @@ mod tests {
                     out.extend(speech.push("This is ordinary spoken prose. ", false));
                 }
                 assert_eq!(out.len(), 40, "split {split}: {code}");
-                assert!(out
+                assert_eq!(out[0], "secret This is ordinary spoken prose.");
+                assert!(out[1..]
                     .iter()
                     .all(|text| text == "This is ordinary spoken prose."));
             }
@@ -592,14 +652,17 @@ mod tests {
         for (text, expected) in [
             (
                 "```hidden``` followed by spoken prose.\n",
-                "followed by spoken prose.",
+                "hidden followed by spoken prose.",
             ),
             (
                 "Read [guide](https://example.test/a_(b)/suffix).",
                 "Read guide.",
             ),
             (r"Read [guide](https://example.test/a\)b).", "Read guide."),
-            ("[Read `secret()`](https://example.com) now.", "Read now."),
+            (
+                "[Read `secret()`](https://example.com) now.",
+                "Read secret now.",
+            ),
             (
                 "[**Read** `unclosed](https://example.com) now.",
                 "Read now.",
@@ -625,7 +688,7 @@ mod tests {
         let mut speech = Speech::default();
         let mut out = speech.push("Use ", false);
         out.extend(speech.push("```some code``` in this sentence.\n", true));
-        assert_eq!(out.join(" "), "Use in this sentence.");
+        assert_eq!(out.join(" "), "Use some code in this sentence.");
     }
     #[test]
     fn fences_close_only_with_matching_delimiter() {
@@ -634,7 +697,11 @@ mod tests {
             let mut speech = Speech::default();
             let mut out = speech.push(&text[..split], false);
             out.extend(speech.push(&text[split..], true));
-            assert_eq!(out.join(" "), "Before. After.", "split {split}");
+            assert_eq!(
+                out.join(" "),
+                "Before. There's some code on screen. After.",
+                "split {split}"
+            );
         }
     }
     #[test]
@@ -645,7 +712,7 @@ mod tests {
             "Read <b>the guide</b> safely now.",
         ] {
             let expected = match text {
-                "Use ``a ` literal`` safely now." => "Use safely now.",
+                "Use ``a ` literal`` safely now." => "Use a literal safely now.",
                 "Read <b>the guide</b> safely now." => "Read the guide safely now.",
                 _ => text,
             };
@@ -656,6 +723,38 @@ mod tests {
                 assert_eq!(out.join(" "), expected, "split {split}: {text}");
             }
         }
+    }
+    #[test]
+    fn inline_code_is_spoken_as_words_at_every_split() {
+        for (text, expected) in [
+            ("Run `npm test` now.", "Run npm test now."),
+            (
+                "I changed `src/client/bridge.ts`.",
+                "I changed bridge dot ts.",
+            ),
+            ("Set `max_turns` to `1.2.3`.", "Set max turns to 1.2.3."),
+            ("Open `https://example.test/a` first.", "Open a link first."),
+            (
+                "Try `cargo test --manifest-path native/Cargo.toml --locked` next.",
+                "Try some code next.",
+            ),
+        ] {
+            for split in 0..=text.len() {
+                let mut speech = Speech::default();
+                let mut out = speech.push(&text[..split], false);
+                out.extend(speech.push(&text[split..], true));
+                assert_eq!(out.join(" "), expected, "split {split}: {text}");
+            }
+        }
+    }
+    #[test]
+    fn code_blocks_are_mentioned_once_per_reply() {
+        let block = "```\nx\n```\n";
+        let text = format!("Use this\n{block}Then this:\n{block}");
+        assert_eq!(
+            Speech::default().push(&text, true).join(" "),
+            "Use this. There's some code on screen. Then this:"
+        );
     }
     #[test]
     fn cleanup_across_deltas() {
@@ -670,7 +769,10 @@ mod tests {
             out.extend(speech.push(text, false));
         }
         out.extend(speech.push("", true));
-        assert_eq!(out.join(" "), "Hello world. Read the guide.");
+        assert_eq!(
+            out.join(" "),
+            "Hello world. There's some code on screen. Read the guide."
+        );
     }
     #[test]
     fn complete_sentences_survive_the_old_word_cap_at_every_split() {

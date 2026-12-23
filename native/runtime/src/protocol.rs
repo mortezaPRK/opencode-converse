@@ -302,6 +302,13 @@ pub enum Status {
     Muted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    Stop,
+    HangUp,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Engine {
@@ -353,6 +360,11 @@ pub enum Engine {
         /// never agent context. Absent when unknown.
         #[serde(skip_serializing_if = "Option::is_none")]
         heard: Option<String>,
+    },
+    /// A spoken command the engine handled itself. `stop` already silenced the voice and
+    /// ended the turn; `hang_up` asks the host to end the conversation.
+    Command {
+        command: Command,
     },
     Error {
         code: &'static str,

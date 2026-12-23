@@ -15,6 +15,9 @@ mod chain;
 #[path = "../src/controller.rs"]
 mod controller;
 #[allow(dead_code)]
+#[path = "../src/intent.rs"]
+mod intent;
+#[allow(dead_code)]
 #[path = "../src/inventory.rs"]
 mod inventory;
 #[allow(dead_code)]
