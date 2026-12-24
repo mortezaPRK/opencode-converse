@@ -481,14 +481,8 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
                 controller.agent_chat = settings.agent_chat_enabled();
                 if mode == Mode::Fixture {
                     controller.ready(&mut out, &mut actions);
-                    controller.hearing(1, &mut out, &mut actions);
-                    controller.transcript_over(
-                        1,
-                        "Fixture prompt.".into(),
-                        None,
-                        &mut out,
-                        &mut actions,
-                    );
+                    controller.hearing_over(1, None, &mut out, &mut actions);
+                    controller.transcript(1, "Fixture prompt.".into(), &mut out, &mut actions);
                 } else if matches!(mode, Mode::Native | Mode::Headless) {
                     // Fixture modes never acknowledge: their output stays deterministic.
                     controller.ack_enabled =
@@ -526,13 +520,12 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
             Input::Ready => controller.ready(&mut out, &mut actions),
             Input::Hearing(epoch, id) => {
                 if backend.capture_current(epoch) {
-                    controller.hearing(id, &mut out, &mut actions);
+                    controller.hearing_over(id, backend.played_text(), &mut out, &mut actions);
                 }
             }
             Input::Transcript(epoch, id, text) => {
                 if backend.capture_current(epoch) {
-                    let played = backend.played_text();
-                    controller.transcript_over(id, text, played, &mut out, &mut actions);
+                    controller.transcript(id, text, &mut out, &mut actions);
                 }
             }
             Input::Drained(epoch) => {

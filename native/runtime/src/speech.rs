@@ -371,11 +371,20 @@ fn spoken_code(code: &str) -> String {
                 _ if c.is_alphanumeric() => out.push(*c),
                 '.' if previous.is_ascii_digit() && next.is_ascii_digit() => out.push('.'),
                 '.' if next.is_alphanumeric() => out.push_str(" dot "),
+                '-' if is_minus(&chars, i) => out.push_str(" minus "),
                 _ => out.push(' '),
             }
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A sign, as in `-1` or `1e-3`, rather than the hyphen of a name, range or date.
+fn is_minus(chars: &[char], at: usize) -> bool {
+    let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
+    let signs_number = digit(at + 1) || (chars.get(at + 1) == Some(&'.') && digit(at + 2));
+    let exponent = at >= 2 && matches!(chars[at - 1], 'e' | 'E') && digit(at - 2);
+    signs_number && (exponent || at == 0 || !chars[at - 1].is_alphanumeric())
 }
 
 fn complete_lines(raw: &mut String, mut line: impl FnMut(&str)) {
@@ -733,6 +742,11 @@ mod tests {
                 "I changed bridge dot ts.",
             ),
             ("Set `max_turns` to `1.2.3`.", "Set max turns to 1.2.3."),
+            (
+                "Use `-1`, `x=-0.5` or `1e-3`.",
+                "Use minus 1, x minus 0.5 or 1e minus 3.",
+            ),
+            ("Not `gpt-4` on `2026-12-24`.", "Not gpt 4 on 2026 12 24."),
             ("Open `https://example.test/a` first.", "Open a link first."),
             (
                 "Try `cargo test --manifest-path native/Cargo.toml --locked` next.",

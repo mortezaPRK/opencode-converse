@@ -52,6 +52,9 @@ pub fn classify(text: &str, busy: bool, spoken: &str) -> Intent {
         return Intent::Ignore;
     }
     let command = strip(&words, POLITE);
+    if just_said(&words, spoken) {
+        return Intent::Ignore;
+    }
     if HANG_UP.contains(&command.as_str()) {
         return Intent::HangUp;
     }
@@ -73,12 +76,27 @@ pub fn classify(text: &str, busy: bool, spoken: &str) -> Intent {
     Intent::Prompt
 }
 
+/// A command the voice itself spoke a moment ago. Commands are too short for `is_echo`.
+fn just_said(heard: &[String], spoken: &str) -> bool {
+    let command = strip(heard, POLITE);
+    if !HANG_UP.contains(&command.as_str()) && !STOP.contains(&command.as_str()) {
+        return false;
+    }
+    let spoken = words(spoken);
+    // Playback runs on for a few words before the microphone reacts.
+    let recent = spoken.len().saturating_sub(heard.len() + 3);
+    spoken[recent..]
+        .windows(heard.len())
+        .any(|run| run == heard)
+}
+
 /// The voice asked something and has not finished another sentence since.
 fn just_asked(spoken: &str) -> bool {
     spoken.rsplit_once('?').is_some_and(|(_, after)| {
-        !after
-            .split_whitespace()
-            .any(|word| word.ends_with(['.', '!']))
+        !after.split_whitespace().any(|word| {
+            word.trim_end_matches(['"', '”', '\'', '’', ')'])
+                .ends_with(['.', '!'])
+        })
     })
 }
 
@@ -149,6 +167,8 @@ mod tests {
         assert_eq!(classify("Um.", true, question), Intent::Ignore);
         let later = "Should I fix it? I can also add a test. It is short";
         assert_eq!(classify("Okay.", true, later), Intent::Ignore);
+        let quoted = "Should I fix it? The log says \"done.\"";
+        assert_eq!(classify("Okay.", true, quoted), Intent::Ignore);
         assert_eq!(
             classify("Okay.", true, "Should I fix it? I can also"),
             Intent::Prompt
@@ -171,6 +191,23 @@ mod tests {
         ] {
             assert_eq!(classify(text, true, ""), Intent::Prompt, "{text}");
         }
+    }
+
+    #[test]
+    fn the_voice_cannot_give_itself_commands() {
+        for (text, talk) in [
+            ("Goodbye.", "It is all done. Goodbye."),
+            (
+                "Okay, end the conversation.",
+                "Okay, end the conversation when you",
+            ),
+            ("Stop.", "It runs until you say stop."),
+        ] {
+            assert_eq!(classify(text, true, talk), Intent::Ignore, "{text}");
+        }
+        let earlier = "You can say stop at any time while I read the whole list.";
+        assert_eq!(classify("Stop.", true, earlier), Intent::Stop);
+        assert_eq!(classify("Hang up.", true, earlier), Intent::HangUp);
     }
 
     #[test]
