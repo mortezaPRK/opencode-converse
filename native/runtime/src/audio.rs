@@ -88,8 +88,8 @@ struct Playback {
     voice: String,
     /// Kept here so a pause requested before the device opens still applies.
     paused: bool,
-    /// The user is being heard; output is silent until the controller knows what was said.
-    held: bool,
+    /// Utterance being heard; output is silent until the controller knows what was said.
+    held: Option<u64>,
     /// Device totals at the last cancellation; progress is reported relative to it.
     base: ve_audio::PlaybackProgress,
     /// Text sent to synthesis this reply with the generated-audio offset (ms) at which each
@@ -101,7 +101,7 @@ struct Playback {
 
 impl Playback {
     fn silent(&self) -> bool {
-        self.paused || self.held
+        self.paused || self.held.is_some()
     }
     fn apply_silence(&self) {
         if let Some(audio) = &self.audio {
@@ -735,7 +735,7 @@ impl Backend {
                                         {
                                             continue;
                                         }
-                                        state.held = true;
+                                        state.held = Some(capture_id);
                                         state.apply_silence();
                                         drop(state);
                                         open_hearing = Some(capture_id);
@@ -939,6 +939,15 @@ impl Backend {
         Some(heard_from_chunks(&state.chunks, played_ms, generated_ms))
     }
 
+    /// Everything heard since the last cancellation, empty before the first sound; `None` when
+    /// it can no longer be known.
+    pub fn played_text(&self) -> Option<String> {
+        let (played, generated) = self.reply_progress()?;
+        let state = self.playback.lock().unwrap();
+        (!state.chunks_overflowed)
+            .then(|| heard_from_chunks(&state.chunks, played.min(generated), generated))
+    }
+
     pub fn action(&self, action: Action, epoch: u64) -> anyhow::Result<()> {
         match action {
             Action::Cancel => {
@@ -954,10 +963,18 @@ impl Backend {
                 state.chunk_bytes = 0;
                 state.chunks_overflowed = false;
             }
-            Action::Hold(on) => {
+            Action::Hold(id) => {
                 let mut state = self.playback.lock().unwrap();
-                state.held = on;
+                state.held = state.held.max(Some(id));
                 state.apply_silence();
+            }
+            Action::Release(id) => {
+                let mut state = self.playback.lock().unwrap();
+                // Capture may already be holding for a newer utterance.
+                if state.held <= Some(id) {
+                    state.held = None;
+                    state.apply_silence();
+                }
             }
             Action::Mute(on) => {
                 let mut state = self.playback.lock().unwrap();
@@ -968,7 +985,7 @@ impl Backend {
                 state.generation = Default::default();
                 state.generation.cancel(epoch);
                 state.voice.clear();
-                state.held = false;
+                state.held = None;
                 state.apply_silence();
             }
             Action::Voice(voice) => self.playback.lock().unwrap().voice = voice,
@@ -1368,7 +1385,7 @@ mod tests {
             pending_finish: Arc::new(AtomicU64::new(0)),
         };
         // Capture held the output, but its Hearing event is discarded by the mute.
-        backend.playback.lock().unwrap().held = true;
+        backend.playback.lock().unwrap().held = Some(7);
         backend.action(Action::Cancel, 1).unwrap();
         backend.action(Action::Mute(true), 1).unwrap();
         backend.action(Action::Mute(false), 1).unwrap();
@@ -1382,6 +1399,13 @@ mod tests {
             .generation
             .token(1)
             .is_some());
+        assert!(!backend.playback.lock().unwrap().silent());
+
+        // Settling an utterance leaves the hold of a newer one that capture just heard.
+        backend.playback.lock().unwrap().held = Some(9);
+        backend.action(Action::Release(8), 1).unwrap();
+        assert!(backend.playback.lock().unwrap().silent());
+        backend.action(Action::Release(9), 1).unwrap();
         assert!(!backend.playback.lock().unwrap().silent());
     }
     #[test]

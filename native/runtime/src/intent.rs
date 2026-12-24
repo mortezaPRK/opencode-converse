@@ -44,9 +44,9 @@ pub enum Intent {
     Prompt,
 }
 
-/// `busy`: a turn is running or a reply is being spoken. `spoken`: what the voice was saying
+/// `busy`: a turn is running or a reply is being spoken. `spoken`: what the voice had said
 /// when the user was heard, empty when it was silent.
-pub fn classify(text: &str, busy: bool, spoken: &[String]) -> Intent {
+pub fn classify(text: &str, busy: bool, spoken: &str) -> Intent {
     let words = words(text);
     if words.iter().all(|word| NOISE.contains(&word.as_str())) {
         return Intent::Ignore;
@@ -62,7 +62,7 @@ pub fn classify(text: &str, busy: bool, spoken: &[String]) -> Intent {
         return Intent::Stop;
     }
     // "Yeah" after a question is an answer, not a listening noise.
-    let asked = spoken.iter().any(|line| line.trim_end().ends_with('?'));
+    let asked = just_asked(spoken);
     let listening = words
         .iter()
         .all(|word| LISTENING.contains(&word.as_str()) || NOISE.contains(&word.as_str()))
@@ -73,13 +73,22 @@ pub fn classify(text: &str, busy: bool, spoken: &[String]) -> Intent {
     Intent::Prompt
 }
 
+/// The voice asked something and has not finished another sentence since.
+fn just_asked(spoken: &str) -> bool {
+    spoken.rsplit_once('?').is_some_and(|(_, after)| {
+        !after
+            .split_whitespace()
+            .any(|word| word.ends_with(['.', '!']))
+    })
+}
+
 /// The microphone heard the voice itself. Answers often reuse the words of a question, so a
 /// longer match is needed after one.
-fn is_echo(heard: &[String], spoken: &[String], asked: bool) -> bool {
+fn is_echo(heard: &[String], spoken: &str, asked: bool) -> bool {
     if heard.len() < if asked { 7 } else { 4 } {
         return false;
     }
-    let spoken = words(&spoken.join(" "));
+    let spoken = words(spoken);
     if spoken.windows(heard.len()).any(|run| run == heard) {
         return true;
     }
@@ -117,13 +126,9 @@ fn strip(words: &[String], padding: &[&str]) -> String {
 mod tests {
     use super::*;
 
-    fn said(text: &str) -> Vec<String> {
-        vec![text.into()]
-    }
-
     #[test]
     fn listening_noises_do_not_interrupt_but_answers_do() {
-        let talk = said("The parser drops the last token.");
+        let talk = "The parser drops the last token.";
         for text in [
             "Mhm.",
             "Mhn",
@@ -135,55 +140,61 @@ mod tests {
             "I see.",
             "uh, got it",
         ] {
-            assert_eq!(classify(text, true, &talk), Intent::Ignore, "{text}");
+            assert_eq!(classify(text, true, talk), Intent::Ignore, "{text}");
         }
-        let question = said("Should I fix it now?");
+        let question = "Should I fix it now?";
         for text in ["Okay.", "Yeah.", "Yes.", "No."] {
-            assert_eq!(classify(text, true, &question), Intent::Prompt, "{text}");
+            assert_eq!(classify(text, true, question), Intent::Prompt, "{text}");
         }
-        assert_eq!(classify("Um.", true, &question), Intent::Ignore);
-        assert_eq!(classify("Yes.", true, &talk), Intent::Prompt);
-        assert_eq!(classify("Okay.", false, &[]), Intent::Prompt);
+        assert_eq!(classify("Um.", true, question), Intent::Ignore);
+        let later = "Should I fix it? I can also add a test. It is short";
+        assert_eq!(classify("Okay.", true, later), Intent::Ignore);
+        assert_eq!(
+            classify("Okay.", true, "Should I fix it? I can also"),
+            Intent::Prompt
+        );
+        assert_eq!(classify("Yes.", true, talk), Intent::Prompt);
+        assert_eq!(classify("Okay.", false, ""), Intent::Prompt);
     }
 
     #[test]
     fn only_whole_phrases_are_commands() {
-        assert_eq!(classify("Okay, stop.", true, &[]), Intent::Stop);
-        assert_eq!(classify("Be quiet, please.", true, &[]), Intent::Stop);
+        assert_eq!(classify("Okay, stop.", true, ""), Intent::Stop);
+        assert_eq!(classify("Be quiet, please.", true, ""), Intent::Stop);
         // Nothing to stop here, so the agent decides what was meant.
-        assert_eq!(classify("Stop.", false, &[]), Intent::Prompt);
-        assert_eq!(classify("Hang up.", false, &[]), Intent::HangUp);
+        assert_eq!(classify("Stop.", false, ""), Intent::Prompt);
+        assert_eq!(classify("Hang up.", false, ""), Intent::HangUp);
         for text in [
             "Stop the server when the tests pass.",
             "Wait for the build.",
             "Add a hang up button.",
         ] {
-            assert_eq!(classify(text, true, &[]), Intent::Prompt, "{text}");
+            assert_eq!(classify(text, true, ""), Intent::Prompt, "{text}");
         }
     }
 
     #[test]
     fn the_voice_heard_through_the_microphone_is_ignored() {
-        let talk = said("The token expires before the test checks it, so the login fails.");
+        let talk = "The token expires before the test checks it, so the login fails.";
         for text in [
             "token expires before the test",
             "the token expires before a test checks it so",
         ] {
-            assert_eq!(classify(text, true, &talk), Intent::Ignore, "{text}");
+            assert_eq!(classify(text, true, talk), Intent::Ignore, "{text}");
         }
         for text in [
             "The login fails.",
             "Why does the token expire before the test?",
         ] {
-            assert_eq!(classify(text, true, &talk), Intent::Prompt, "{text}");
+            assert_eq!(classify(text, true, talk), Intent::Prompt, "{text}");
         }
-        let question = said("Should I run the unit tests or build the package?");
+        let question = "Should I run the unit tests or build the package?";
         assert_eq!(
-            classify("Run the unit tests.", true, &question),
+            classify("Run the unit tests.", true, question),
             Intent::Prompt
         );
         assert_eq!(
-            classify("token expires before the test", true, &[]),
+            classify("token expires before the test", true, ""),
             Intent::Prompt
         );
     }

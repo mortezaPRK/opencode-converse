@@ -199,7 +199,7 @@ struct FixtureSink {
     voice: String,
     finish: Option<u64>,
     paused: bool,
-    held: bool,
+    held: Option<u64>,
     trace: bool,
     #[cfg(test)]
     played: Vec<String>,
@@ -216,7 +216,12 @@ impl FixtureSink {
                 self.voice.clear();
             }
             Action::Voice(voice) => self.voice = voice,
-            Action::Hold(on) => self.held = on,
+            Action::Hold(id) => self.held = self.held.max(Some(id)),
+            Action::Release(id) => {
+                if self.held <= Some(id) {
+                    self.held = None;
+                }
+            }
             Action::Speak(text) => {
                 if self.jobs.len() < MAX_SPEECH_JOBS {
                     if let Some(token) = self.fence.token(epoch) {
@@ -234,7 +239,7 @@ impl FixtureSink {
                 }
             }
             Action::Finish => self.finish = Some(epoch),
-            Action::Mute(_) => self.held = false,
+            Action::Mute(_) => self.held = None,
             Action::Pause(on) => self.paused = on,
         }
         Ok(())
@@ -245,7 +250,7 @@ impl FixtureSink {
         })
     }
     fn tick_with(&mut self, mut trace: impl FnMut(&str, &str)) -> Option<u64> {
-        if self.paused || self.held {
+        if self.paused || self.held.is_some() {
             return None;
         }
         if let Some((epoch, token, text, voice)) = self.jobs.pop_front() {
@@ -336,6 +341,14 @@ impl Backend {
         }
         #[cfg(not(feature = "native-audio"))]
         let _ = out;
+    }
+    /// What the listener has heard of the current speech, when that is known.
+    fn played_text(&self) -> Option<String> {
+        #[cfg(feature = "native-audio")]
+        if let Some(audio) = &self.audio {
+            return audio.played_text();
+        }
+        None
     }
     fn healthy(&self) -> bool {
         #[cfg(feature = "native-audio")]
@@ -469,7 +482,13 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
                 if mode == Mode::Fixture {
                     controller.ready(&mut out, &mut actions);
                     controller.hearing(1, &mut out, &mut actions);
-                    controller.transcript(1, "Fixture prompt.".into(), &mut out, &mut actions);
+                    controller.transcript_over(
+                        1,
+                        "Fixture prompt.".into(),
+                        None,
+                        &mut out,
+                        &mut actions,
+                    );
                 } else if matches!(mode, Mode::Native | Mode::Headless) {
                     // Fixture modes never acknowledge: their output stays deterministic.
                     controller.ack_enabled =
@@ -512,7 +531,8 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
             }
             Input::Transcript(epoch, id, text) => {
                 if backend.capture_current(epoch) {
-                    controller.transcript(id, text, &mut out, &mut actions);
+                    let played = backend.played_text();
+                    controller.transcript_over(id, text, played, &mut out, &mut actions);
                 }
             }
             Input::Drained(epoch) => {
@@ -809,7 +829,7 @@ mod tests {
             fixture
                 .action(Action::Speak("Capture-fenced chunk.".into()), 2)
                 .unwrap();
-            fixture.action(Action::Hold(true), 2).unwrap();
+            fixture.action(Action::Hold(1), 2).unwrap();
             assert!(fixture
                 .tick_with(|text, voice| traces.push(fixture_trace(text, voice)))
                 .is_none());
@@ -1142,7 +1162,7 @@ mod tests {
         f.announcement("current", "Current announcement starts here.");
         f.announcement("pending", "Stale pending announcement must not play.");
         // Capture detected activity; Hearing is still behind an older Drained in the bus.
-        f.apply(vec![Action::Hold(true)]);
+        f.apply(vec![Action::Hold(1)]);
         assert!(f.backend.fixture.tick().is_none());
         // The announcement that Drained schedules must stay behind the hold.
         let mut actions = vec![];

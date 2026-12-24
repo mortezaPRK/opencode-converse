@@ -14,9 +14,11 @@ pub const ACK_PHRASES: [&str; 3] = ["Okay.", "On it.", "Let me check."];
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Cancel,
-    /// Silence output while the user is heard, keeping everything queued. Independent of
+    /// Silence output while this utterance is heard, keeping everything queued. Independent of
     /// `Pause` and not cleared by `Cancel`.
-    Hold(bool),
+    Hold(u64),
+    /// This utterance is settled. A newer one keeps its own hold.
+    Release(u64),
     Speak(String),
     Finish,
     Mute(bool),
@@ -60,7 +62,7 @@ pub struct Controller {
     hearing: Option<u64>,
     /// The voice was audible when the current utterance began.
     heard_over_speech: bool,
-    /// Chunks handed to the current generation.
+    /// Chunks handed to the current generation, for when playback progress is unknown.
     spoken: VecDeque<String>,
     reply: Option<Reply>,
     finished: HashSet<String>,
@@ -358,6 +360,7 @@ impl Controller {
         self.hearing_inner(id, out, actions);
         self.sync_idle(out);
     }
+    #[cfg(test)]
     pub fn transcript(
         &mut self,
         id: u64,
@@ -365,7 +368,18 @@ impl Controller {
         out: &mut Vec<Engine>,
         actions: &mut Vec<Action>,
     ) {
-        self.transcript_inner(id, text, out, actions);
+        self.transcript_over(id, text, None, out, actions);
+    }
+    /// `played`: what the listener has heard of the current speech, when that is known.
+    pub fn transcript_over(
+        &mut self,
+        id: u64,
+        text: String,
+        played: Option<String>,
+        out: &mut Vec<Engine>,
+        actions: &mut Vec<Action>,
+    ) {
+        self.transcript_inner(id, text, played, out, actions);
         self.sync_idle(out);
     }
     pub fn drained(&mut self, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
@@ -394,11 +408,11 @@ impl Controller {
         // Only the transcript tells whether this is an interruption, so nothing is lost yet.
         self.heard_over_speech = self.playing || (self.hearing.is_some() && self.heard_over_speech);
         self.hearing = Some(id);
-        actions.push(Action::Hold(true));
+        actions.push(Action::Hold(id));
         self.status(Status::Hearing, out);
     }
     /// The user really took the floor: end the turn and everything spoken or waiting.
-    fn interrupt(&mut self, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
+    fn interrupt(&mut self, id: u64, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
         self.invalidate_announcements();
         self.end_chain();
         if self.active {
@@ -412,11 +426,11 @@ impl Controller {
         }
         self.cancel(actions);
         self.active = false;
-        actions.push(Action::Hold(false));
+        actions.push(Action::Release(id));
     }
     /// What was heard was not for us: continue as if nothing had been said.
-    fn resume(&mut self, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
-        actions.push(Action::Hold(false));
+    fn resume(&mut self, id: u64, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
+        actions.push(Action::Release(id));
         if self.playing {
             self.status(Status::Speaking, out);
         } else if !self.promote(out, actions) {
@@ -431,6 +445,7 @@ impl Controller {
         &mut self,
         id: u64,
         text: String,
+        played: Option<String>,
         out: &mut Vec<Engine>,
         actions: &mut Vec<Action>,
     ) {
@@ -446,26 +461,28 @@ impl Controller {
             text
         };
         if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
-            self.resume(out, actions);
+            self.resume(id, out, actions);
             return;
         }
         let resolved = crate::addressing::resolve(&self.roster, &text);
-        let spoken = if self.heard_over_speech {
-            self.spoken.make_contiguous()
+        let spoken = if !self.heard_over_speech {
+            String::new()
+        } else if let Some(played) = played {
+            played
         } else {
-            &mut []
+            self.spoken.make_contiguous().join(" ")
         };
         let busy = self.active || self.playing || self.heard_over_speech;
-        let command = match classify(&resolved.text, busy, spoken) {
+        let command = match classify(&resolved.text, busy, &spoken) {
             Intent::Ignore => {
-                self.resume(out, actions);
+                self.resume(id, out, actions);
                 return;
             }
             Intent::Stop => Some(Command::Stop),
             Intent::HangUp => Some(Command::HangUp),
             Intent::Prompt => None,
         };
-        self.interrupt(out, actions);
+        self.interrupt(id, out, actions);
         if let Some(command) = command {
             out.push(Engine::Command { command });
             self.rest(out);
@@ -593,8 +610,8 @@ impl Controller {
                     self.end_chain();
                     self.cancel(actions);
                     self.active = false;
-                    if self.hearing.take().is_some() {
-                        actions.push(Action::Hold(false));
+                    if let Some(id) = self.hearing.take() {
+                        actions.push(Action::Release(id));
                     }
                     self.rest(out);
                     return Ok(());
@@ -1108,9 +1125,9 @@ mod tests {
         let mut a = vec![];
         reply(&mut c, "unfinished", false);
         c.hearing(2, &mut out, &mut a);
-        assert_eq!(a, [Action::Hold(true)]);
+        assert_eq!(a, [Action::Hold(2)]);
         c.transcript(2, "new prompt".into(), &mut out, &mut a);
-        assert_eq!(a[1..], [Action::Cancel, Action::Hold(false)]);
+        assert_eq!(a[1..], [Action::Cancel, Action::Release(2)]);
         assert!(reply(&mut c, "old turn", true).is_empty());
     }
     #[test]
@@ -1197,7 +1214,7 @@ mod tests {
             let (mut out, mut a) = (vec![], vec![]);
             c.hearing(2, &mut out, &mut a);
             c.transcript(2, text.into(), &mut out, &mut a);
-            assert!(a.contains(&Action::Cancel) && a.contains(&Action::Hold(false)));
+            assert!(a.contains(&Action::Cancel) && a.contains(&Action::Release(2)));
             assert!(out
                 .iter()
                 .any(|e| matches!(e, Engine::Interrupt { turn: 1, .. })));
@@ -1206,6 +1223,22 @@ mod tests {
                 .any(|e| matches!(e, Engine::Command { command: c } if *c == command)));
             assert!(!out.iter().any(|e| matches!(e, Engine::Prompt { .. })));
             assert_eq!(c.status, Status::Listening);
+        }
+    }
+    #[test]
+    fn only_what_was_played_decides_whether_okay_is_an_answer() {
+        let text = "The parser is fixed. Should I run the tests?";
+        for (played, prompts) in [("The parser is", false), (text, true)] {
+            let mut c = active();
+            reply(&mut c, text, true);
+            let (mut out, mut a) = (vec![], vec![]);
+            c.hearing(2, &mut out, &mut a);
+            c.transcript_over(2, "Okay.".into(), Some(played.into()), &mut out, &mut a);
+            assert_eq!(
+                out.iter().any(|e| matches!(e, Engine::Prompt { .. })),
+                prompts,
+                "{played}"
+            );
         }
     }
     #[test]
