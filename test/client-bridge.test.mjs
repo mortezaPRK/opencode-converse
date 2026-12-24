@@ -2079,6 +2079,34 @@ test("stopping during server start cleans up the late session without spawning r
   assert.equal(s.bridge.snapshot().status, "off");
 });
 
+test("Stop during server start keeps the machine's lock until the late session is gone", async (t) => {
+  const state = await isolatedState(t);
+  let accept;
+  let renewed = 0;
+  const s = setup({
+    state,
+    renewMs: 5,
+    renew: async () => renewed++,
+    start: () =>
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+  });
+  const starting = s.bridge.start();
+  while (!accept) await tick();
+  const stopping = s.bridge.stop();
+  await tick();
+  await assert.rejects(setup({ state }).bridge.start(), /already running/);
+  accept({ sessionID: "session" });
+  await Promise.all([starting, stopping]);
+  assert.equal(s.calls.filter(([type]) => type === "stop").length, 1);
+  const next = setup({ state });
+  await next.bridge.start();
+  await next.bridge.stop();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(renewed, 0, "a stopped conversation sends no heartbeat");
+});
+
 test("server-returned inference tuning reaches the local runtime", async () => {
   const runtime = { asrThreads: 2, ttsThreads: 3 };
   const s = setup({ start: async () => ({ sessionID: "session", runtime }) });

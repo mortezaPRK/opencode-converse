@@ -383,6 +383,8 @@ export function createBridge(options: BridgeOptions) {
     changed();
   };
   let stopping: Promise<void> | undefined;
+  /** The first server allocation, including disposal of a session that arrives after Stop. */
+  let allocating: Promise<void> | undefined;
   let nativeStopFailed = false;
   const snapshot = (): Snapshot => ({
     status,
@@ -484,7 +486,9 @@ export function createBridge(options: BridgeOptions) {
       } catch (error) {
         options.onError(error instanceof Error ? error : new Error(String(error)));
       }
-      // The next conversation may start only after this one's sessions and audio are released.
+      // The next conversation may start only after this one's sessions and audio are released,
+      // including a session the server is still creating: it would end the next conversation.
+      if (clientID) await allocating;
       if (!failed) {
         lock?.release();
         lock = undefined;
@@ -1149,12 +1153,34 @@ export function createBridge(options: BridgeOptions) {
           : await rpc.hello(undefined, { ...request, signal: abort.signal });
         if (hello.protocol !== 5) throw new Error("Converse server protocol mismatch");
         if (closed) return;
-        const result = await rpc.start(identity ? { client: identity } : undefined, {
-          ...request,
-          // Allocation must complete (or reach its own deadline) even if local
-          // stop runs, so a late returned server session can always be cleaned up.
-          signal: AbortSignal.timeout(10_000),
+        let allocated!: () => void;
+        allocating = new Promise((resolve) => {
+          allocated = resolve;
         });
+        let result;
+        try {
+          result = await rpc.start(identity ? { client: identity } : undefined, {
+            ...request,
+            // Allocation must complete (or reach its own deadline) even if local
+            // stop runs, so a late returned server session can always be cleaned up.
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (closed) {
+            try {
+              await rpc.stop(
+                { sessionID: result.sessionID },
+                { ...request, signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS) },
+              );
+            } catch (error) {
+              throw new Error("Late Converse session cleanup failed at the selected location", {
+                cause: error,
+              });
+            }
+            return;
+          }
+        } finally {
+          allocated();
+        }
         const runtimeConfig = result.runtime ?? options.runtimeConfig;
         roster = resolveRoster(runtimeConfig?.agents);
         roster.forEach((participant, index) => lanes.push(createLane(participant, index)));
@@ -1175,19 +1201,6 @@ export function createBridge(options: BridgeOptions) {
           }
         }, options.renewMs ?? RENEW_MS);
         renewTimer.unref?.();
-        if (closed) {
-          try {
-            await rpc.stop(
-              { sessionID: result.sessionID },
-              { ...request, signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS) },
-            );
-          } catch (error) {
-            throw new Error("Late Converse session cleanup failed at the selected location", {
-              cause: error,
-            });
-          }
-          return;
-        }
         changed();
         void consume();
         if (!client.plugin) resolveStream();

@@ -220,6 +220,28 @@ test("Desktop app does not spawn when Stop arrives while the helper is being pre
   assert.equal(f.result(stop).error, undefined);
 });
 
+test("Desktop app repairs a damaged helper on the next start", async () => {
+  const f = fixture();
+  await f.flush();
+  const [name, bytes] = [...f.files][0];
+  f.files.set(name, new Uint8Array([1, 2, 3]));
+  f.request("start", { directory: "/workspace" });
+  await f.flush();
+  assert.equal(f.spawns.length, 1);
+  assert.deepEqual([...f.files.get(name)], [...bytes]);
+});
+
+test("Desktop app does not start against a server that changed while it was preparing", async () => {
+  const f = fixture();
+  await f.flush();
+  const start = f.request("start", { directory: "/workspace" });
+  const flushed = f.flush();
+  f.changeEndpoint();
+  await flushed;
+  assert.match(f.result(start).error, /server changed while Converse was starting/);
+  assert.equal(f.spawns.length, 0);
+});
+
 test("Desktop app explains a missing Node.js and a launcher refusal", async () => {
   const missing = fixture();
   const first = missing.request("start", { directory: "/workspace" });
