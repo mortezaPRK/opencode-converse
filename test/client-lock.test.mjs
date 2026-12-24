@@ -55,6 +55,30 @@ test("a holder that stopped touching its lock is replaced once it is stale", asy
   sleeper.release();
 });
 
+test("a taker that lost the race for a stale lock leaves the winner's lock alone", async (t) => {
+  const { options, lock } = await sandbox(t);
+  const dead = acquireConversationLock({ ...options, pid: 999_999, beatMs: 60_000 });
+  let winner;
+  const alive = () => false;
+  assert.throws(
+    () =>
+      acquireConversationLock({
+        ...options,
+        // Another taker finishes between judging the lock stale and removing it.
+        alive: () => {
+          winner ??= acquireConversationLock({ ...options, alive });
+          return false;
+        },
+      }),
+    { message: ALREADY_RUNNING },
+  );
+  assert.ok(existsSync(lock));
+  assert.throws(() => acquireConversationLock(options), { message: ALREADY_RUNNING });
+  winner.release();
+  assert.ok(!existsSync(lock), "the winner still owned its lock");
+  dead.release();
+});
+
 test("a live holder that keeps touching its lock is never replaced", async (t) => {
   const { options, lock } = await sandbox(t);
   const holder = acquireConversationLock({ ...options, beatMs: 20, alive: () => true });

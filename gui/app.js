@@ -148,12 +148,18 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
-  // Write the helper into the data folder once; a failure is retried on the next start.
+  // Check the helper in the data folder before every start, and write it if needed.
   function prepare() {
-    preparing ??= materialize(App).catch((error) => {
-      preparing = null;
-      throw error;
-    });
+    preparing ??= materialize(App).then(
+      (spec) => {
+        preparing = null;
+        return spec;
+      },
+      (error) => {
+        preparing = null;
+        throw error;
+      },
+    );
     return preparing;
   }
 
@@ -183,8 +189,8 @@ module.exports = plugin.defineApp((ctx) => {
       !payload.windowID
     )
       throw new Error("Open a session on the desired server and location before starting Converse");
-    if (!Servers.Endpoint(serverID))
-      throw new Error("Selected server is unavailable; reconnect before starting Converse");
+    const url = Servers.Endpoint(serverID)?.url;
+    if (!url) throw new Error("Selected server is unavailable; reconnect before starting Converse");
     // Desktop's Write returns false until the supervisor has installed the stdin
     // pipe. Pass the first frame as Spawn's initial stdin instead.
     const initial = JSON.stringify({
@@ -207,7 +213,7 @@ module.exports = plugin.defineApp((ctx) => {
           return;
         }
         try {
-          launch(id, payload, initial, spec);
+          launch(id, payload, initial, spec, url);
         } catch (error) {
           finish(id, error);
         }
@@ -219,11 +225,13 @@ module.exports = plugin.defineApp((ctx) => {
     );
   }
 
-  function launch(id, payload, initial, spec) {
+  function launch(id, payload, initial, spec, url) {
     const serverID = payload.serverID;
     const endpoint = Servers.Endpoint(serverID);
     if (!endpoint)
       throw new Error("Selected server is unavailable; reconnect before starting Converse");
+    if (endpoint.url !== url)
+      throw new Error("The selected server changed while Converse was starting; start it again");
     const process = Process.Spawn({
       ...spec,
       encoding: "utf8",

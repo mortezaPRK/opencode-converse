@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { stateDir, type EngineOptions } from "./engine.js";
 
@@ -77,9 +86,24 @@ export function acquireConversationLock(options: LockOptions = {}): Conversation
     }
     const gone = holder ? !alive(holder.pid) : false;
     if (!gone && age <= staleMs) throw new Error(ALREADY_RUNNING);
-    // Two takers can both judge it stale; the loser finds the winner's token below and backs off.
     if (attempt > 3) throw new Error(ALREADY_RUNNING);
-    rmSync(path, { force: true });
+    // Two takers can both judge it stale, so the file may by now be the other one's live lock.
+    // Only one can move a file away; a moved lock that is not the stale one is put back.
+    const moved = `${path}.${token}`;
+    try {
+      renameSync(path, moved);
+    } catch {
+      continue;
+    }
+    const stale = read(moved)?.token === holder?.token;
+    if (!stale)
+      try {
+        linkSync(moved, path);
+      } catch {
+        // Someone took the lock meanwhile; its previous holder notices on its next beat.
+      }
+    rmSync(moved, { force: true });
+    if (!stale) throw new Error(ALREADY_RUNNING);
   }
   if (read(path)?.token !== token) throw new Error(ALREADY_RUNNING);
   let released = false;
