@@ -679,6 +679,53 @@ test("OpenCode's port serves only locations that share it, even without the brid
   assert.equal((await request(`${DIRECTORY}/sharing`)).status, 204);
 });
 
+test("projects with different bridge settings can all share OpenCode's port", async (t) => {
+  const host = createHttpServer((_req, res) => res.writeHead(204).end());
+  host.on("upgrade", (_req, socket) => socket.destroy());
+  host.listen(0, HOST);
+  await once(host, "listening", { signal: wait() });
+  t.after(() => {
+    host.close();
+    host.closeAllConnections();
+  });
+  const origin = `http://${HOST}:${host.address().port}`;
+  const emit = Server.prototype.emit;
+  const register = (name, address) => {
+    const { ctx } = sdkFixture(`${DIRECTORY}/${name}`);
+    return registerRealtimeHandler({
+      host: address,
+      port: 0,
+      auth: "ephemeral",
+      sharePort: true,
+      ctx,
+      supervisor: new Supervisor(ctx, parseOptions(SUPERVISOR_OPTIONS)),
+      packageRoot: ".",
+      runtimeFactory: () => {},
+      bridgeFactory: () => ({ start: async () => {}, stop: async () => {} }),
+    });
+  };
+  const first = await register("first", HOST);
+  const second = await register("second", "localhost");
+  t.after(() => Promise.all([first.unregister(), second.unregister()]));
+  assert.notEqual(first.url, second.url);
+  const call = async (name) => {
+    const { value } = await mint(origin, undefined, `${DIRECTORY}/${name}`);
+    const ws = openSocket(origin, { headers: { Authorization: `Bearer ${value}` } });
+    await ws.next("session.created");
+    ws.socket.close(1000);
+    await ws.closed;
+  };
+  await call("first");
+  await call("second");
+  assert.equal(await upgradeStatus(origin), 401);
+
+  await first.unregister();
+  assert.notEqual(Server.prototype.emit, emit);
+  await call("second");
+  await second.unregister();
+  assert.equal(Server.prototype.emit, emit);
+});
+
 test("only OpenCode's key can request client secrets", async (t) => {
   const { server } = await realtimeFixture(t, "ephemeral");
   for (const headers of [{}, { authorization: "Bearer converse-local" }]) {

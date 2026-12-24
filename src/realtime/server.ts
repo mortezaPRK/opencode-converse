@@ -364,8 +364,19 @@ function sameKey(a: string, b: string) {
   return timingSafeEqual(digest(a), digest(b));
 }
 
-type NodeRequestHandler = (request: IncomingMessage, response: ServerResponse) => void;
-type NodeUpgradeHandler = (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
+/** One bridge that also answers on OpenCode's port. */
+interface Sharer {
+  /** The request carries a key or token this bridge gave out. */
+  claims(request: IncomingMessage): boolean;
+  onRequest(request: IncomingMessage, response: ServerResponse): void;
+  onUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void;
+}
+
+const SHARING = Symbol.for("@mortz.prk/opencode-converse/realtime-sharing");
+const sharingGlobal = globalThis as typeof globalThis & {
+  [SHARING]?: { sharers: Set<Sharer>; unpatch?: () => void };
+};
+const sharing = (sharingGlobal[SHARING] ??= { sharers: new Set() });
 
 /** Marks a bridge's own server, which answers for itself. */
 const DEDICATED = Symbol.for("@mortz.prk/opencode-converse/realtime-server");
@@ -375,7 +386,18 @@ const DEDICATED = Symbol.for("@mortz.prk/opencode-converse/realtime-server");
  * HTTP routes, but its listener is such a server and plugins share its process. The prototype
  * is patched because plugins load after the listener started and cannot reach the instance.
  */
-function shareServers(onRequest: NodeRequestHandler, onUpgrade: NodeUpgradeHandler): () => void {
+function shareServers(sharer: Sharer): () => void {
+  sharing.sharers.add(sharer);
+  sharing.unpatch ??= patchServers(sharing.sharers);
+  return () => {
+    sharing.sharers.delete(sharer);
+    if (sharing.sharers.size) return;
+    sharing.unpatch?.();
+    sharing.unpatch = undefined;
+  };
+}
+
+function patchServers(sharers: Set<Sharer>): () => void {
   const prototype = Server.prototype;
   const own = Object.hasOwn(prototype, "emit");
   const original = prototype.emit as (this: Server, event: string, ...args: unknown[]) => boolean;
@@ -385,8 +407,12 @@ function shareServers(onRequest: NodeRequestHandler, onUpgrade: NodeUpgradeHandl
       const request = args[0] as IncomingMessage;
       const path = request.url?.split("?", 1)[0];
       if (path === SECRET_PATH || path === REALTIME_PATH) {
-        if (event === "request") onRequest(request, args[1] as ServerResponse);
-        else onUpgrade(request, args[1] as Duplex, args[2] as Buffer);
+        // Projects may configure different bridges. A request none of them knows is refused
+        // by any one of them.
+        const all = [...sharers];
+        const sharer = all.find((candidate) => candidate.claims(request)) ?? all[0]!;
+        if (event === "request") sharer.onRequest(request, args[1] as ServerResponse);
+        else sharer.onUpgrade(request, args[1] as Duplex, args[2] as Buffer);
         return true;
       }
     }
@@ -414,16 +440,24 @@ async function startRealtimeListener(host: string, bindPort: number, handlers: S
   // `shared`: the request came in on OpenCode's port, which only opted-in locations may use.
   const reachable = (shared: boolean) =>
     [...handlers].filter((handler) => !shared || handler.sharePort);
+  const keyHolder = (authorization: string | null | undefined, shared: boolean) => {
+    const offered = bearer(authorization) ?? "";
+    return reachable(shared).find(({ auth, key }) => auth === "ephemeral" && sameKey(offered, key));
+  };
+  const knownToken = (authorization: string | null | undefined, offered: string[]) =>
+    [
+      bearer(authorization),
+      ...offered
+        .filter((item) => item.startsWith(TOKEN_PROTOCOL))
+        .map((item) => item.slice(TOKEN_PROTOCOL.length)),
+    ].find((item) => item !== undefined && tokens.has(item));
   const mint = (
     authorization: string | null | undefined,
     text: string | undefined,
     shared: boolean,
   ): Response => {
     if (!handlers.size || closing) return new Response("Service Unavailable", { status: 503 });
-    const offered = bearer(authorization) ?? "";
-    const handler = reachable(shared).find(
-      ({ auth, key }) => auth === "ephemeral" && sameKey(offered, key),
-    );
+    const handler = keyHolder(authorization, shared);
     if (!handler) {
       diagnostic("Converse Realtime client secret rejected: 401 Unauthorized");
       return new Response("Unauthorized", { status: 401 });
@@ -468,12 +502,7 @@ async function startRealtimeListener(host: string, bindPort: number, handlers: S
       return { status, reason };
     };
     prune(Date.now());
-    const token = [
-      bearer(authorization),
-      ...offered
-        .filter((item) => item.startsWith(TOKEN_PROTOCOL))
-        .map((item) => item.slice(TOKEN_PROTOCOL.length)),
-    ].find((item) => item !== undefined && tokens.has(item));
+    const token = knownToken(authorization, offered);
     const key = token && tokens.get(token)?.key;
     // Keyless locations cannot be told apart, so the first one registered answers.
     const handler = key
@@ -690,10 +719,13 @@ async function startRealtimeListener(host: string, bindPort: number, handlers: S
     /** Answer on OpenCode's port exactly while some location asks for it. */
     updateSharing() {
       if (!closing && reachable(true).length)
-        unshare ??= shareServers(
-          (request, response) => onRequest(request, response, true),
-          (request, socket, head) => onUpgrade(request, socket, head, true),
-        );
+        unshare ??= shareServers({
+          claims: ({ headers }) =>
+            !!keyHolder(headers.authorization, true) ||
+            !!knownToken(headers.authorization, protocols(headers["sec-websocket-protocol"])),
+          onRequest: (request, response) => onRequest(request, response, true),
+          onUpgrade: (request, socket, head) => onUpgrade(request, socket, head, true),
+        });
       else {
         unshare?.();
         unshare = undefined;
