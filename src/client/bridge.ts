@@ -1016,18 +1016,23 @@ export function createBridge(options: BridgeOptions) {
   const onMessage = (message: EngineMessage) => {
     if (closed) return;
     if (message.type === "status") {
-      if (
-        status !== message.state &&
-        (message.state === "hearing" || message.state === "muted" || status === "muted")
-      )
+      if (status !== message.state && (message.state === "muted" || status === "muted"))
         newActivity();
       status = message.state;
+      // The interruption and the request behind it arrive together, so the note stays until
+      // the next reply is spoken.
+      if (status === "speaking") cutOff = null;
       speaker = roster.find((p) => p.id === message.speaker)?.name ?? null;
       changed();
     }
     if (message.type === "idle") {
       engineIdle = message.idle;
       syncIdle(undefined, message.idle);
+    }
+    if (message.type === "command") {
+      newActivity();
+      if (message.command === "hang_up") void stop().catch(options.onError);
+      return;
     }
     if (message.type === "error" && !message.fatal) options.onError(new Error(message.message));
     if (message.type === "prompt") {
@@ -1063,10 +1068,6 @@ export function createBridge(options: BridgeOptions) {
           digestPrefix(transcript, lane.index, lane.participant.name) +
           `[${from.participant.name} → ${lane.participant.name}]: ${message.text}`;
       } else {
-        if (cutOff) {
-          cutOff = null;
-          changed();
-        }
         newActivity();
         // The digest is built from what the others said before this line is recorded.
         text = digestPrefix(transcript, lane.index, lane.participant.name) + message.text;
@@ -1096,9 +1097,8 @@ export function createBridge(options: BridgeOptions) {
     if (message.type === "chain_end") {
       record("note", CHAIN_END_NOTES[message.reason]);
     }
-    if (message.type === "interrupt" && active?.number === message.turn && active.lane.sessionID) {
-      const interrupted = active;
-      interrupted.cancelled = true;
+    if (message.type === "interrupt" && message.turn === lastTurn) {
+      // The server may have completed this turn while its reply was still being spoken.
       cutOff = {
         ...(message.heard === undefined ? {} : { heard: message.heard }),
         ...(message.played_ms === undefined || !message.generated_ms
@@ -1106,6 +1106,10 @@ export function createBridge(options: BridgeOptions) {
           : { playedPercent: Math.round((message.played_ms / message.generated_ms) * 100) }),
       };
       changed();
+    }
+    if (message.type === "interrupt" && active?.number === message.turn && active.lane.sessionID) {
+      const interrupted = active;
+      interrupted.cancelled = true;
       interrupted.lane.queueNextPrompt = true;
       newActivity();
       finish("interrupted");

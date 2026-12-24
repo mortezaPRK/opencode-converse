@@ -122,11 +122,17 @@ test("runtime sends agentChat over init and parses relayed prompts and chain end
   };
   proc.frame(relayed);
   proc.frame({ type: "chain_end", turn: 4, reason: "ping_pong" });
-  assert.deepEqual(messages, [relayed, { type: "chain_end", turn: 4, reason: "ping_pong" }]);
+  proc.frame({ type: "command", command: "hang_up" });
+  assert.deepEqual(messages, [
+    relayed,
+    { type: "chain_end", turn: 4, reason: "ping_pong" },
+    { type: "command", command: "hang_up" },
+  ]);
   await runtime.stop();
   for (const bad of [
     { ...relayed, from: "not valid!" },
     { type: "chain_end", turn: 4, reason: "because" },
+    { type: "command", command: "approve" },
     { type: "chain_end", turn: 4, reason: "turns", extra: 1 },
   ]) {
     const s = setup();

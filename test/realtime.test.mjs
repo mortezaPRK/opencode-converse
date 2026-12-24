@@ -339,9 +339,11 @@ function pcm16(samples) {
   return pcm;
 }
 
+/** `started` is the speech_started event, or reads it once the prompt has revealed it. */
 async function promptTurn(fixture, ws, text, started) {
   const prompted = once(fixture.events, "prompt", { signal: wait() });
   fixture.engine({ type: "prompt", turn: 1, speaker: "a1", addressed: false, text });
+  if (typeof started === "function") started = await started();
   const stopped = await ws.next("input_audio_buffer.speech_stopped");
   assert.equal(stopped.item_id, started.item_id);
   assert.ok(stopped.audio_end_ms >= started.audio_start_ms);
@@ -679,13 +681,20 @@ test("VAD barge-in and client cancellation fence stale playback and interrupt th
   pipe.send(Buffer.from(headlessAudio.token, "ascii"), encodeFrame(PCM_OUT, generation, pcm));
   const first = (await ws.next("response.created")).response;
   await ws.next("response.audio.delta");
+  // An "mhm" only holds the reply: the client hears nothing about it and playback goes on.
   fixture.engine({ type: "status", state: "hearing" });
-  const started = await ws.next("input_audio_buffer.speech_started");
-  await responseDone(ws, first.id, "cancelled");
-  const newer = generation + 2n;
-  pipe.send(encodeFrame(FLUSH_OUT, generation + 1n), encodeFrame(FLUSH_OUT, newer));
+  fixture.engine({ type: "status", state: "speaking", speaker: "a1" });
+  pipe.send(encodeFrame(PCM_OUT, generation, pcm));
+  assert.equal((await ws.next("response.audio.delta")).response_id, first.id);
 
-  const inboxID = await promptTurn(fixture, ws, "Please keep this short.", started);
+  fixture.engine({ type: "status", state: "hearing" });
+  const newer = generation + 2n;
+  const inboxID = await promptTurn(fixture, ws, "Please keep this short.", async () => {
+    const started = await ws.next("input_audio_buffer.speech_started");
+    await responseDone(ws, first.id, "cancelled");
+    pipe.send(encodeFrame(FLUSH_OUT, generation + 1n), encodeFrame(FLUSH_OUT, newer));
+    return started;
+  });
   startReply(fixture, inboxID, "cancelled_reply");
   fixture.publish("session.text.delta", {
     assistantMessageID: "cancelled_reply",

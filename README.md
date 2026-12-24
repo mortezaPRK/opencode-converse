@@ -193,8 +193,9 @@ the composer status chip for a compact pop-up with the current activity and
 quick pause/resume, mute, transcript, and stop controls. Pausing spoken output
 keeps the local runtime, the supervisor, and any in-flight work running; the held
 speech continues on resume. Speaking while paused counts as an interruption and
-discards the held speech. If you cut a reply off, the transcript marks it
-"Interrupted" and shows the part you heard (an estimate; the agent's context is
+discards the held speech. A listening sound such as "mhm" does not interrupt a reply;
+say "stop" to silence it or "hang up" to end the conversation. If you cut a reply
+off, the transcript marks it "Interrupted" and shows the part you heard (an estimate; the agent's context is
 unchanged). `endpointing` (`responsive` or `patient`) tunes how long the engine
 waits in silence before ending your turn; `acknowledgement` (`auto` or `off`)
 controls a short neutral spoken cue ("Okay.", "On it.") when the reply is slow to

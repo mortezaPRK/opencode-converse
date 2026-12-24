@@ -283,10 +283,24 @@ While the assistant speaks, the interrupt guard depends on `echoCancellation`. W
 `"on"`, speech must be clearly voiced (VAD probability above 0.7) for 4 consecutive
 32 ms frames (about 128 ms). With `"off"`, the engine cannot tell your voice from its
 own echo, so it requires 15 frames above 0.85 (about 480 ms). Neither guard is
-configurable. With echo cancellation on, the 4 trigger frames plus 4 frames (about
-128 ms) before them are sent to speech recognition; with it off, the 15-frame window
-is. The audio that tripped the guard is sent
-to speech recognition, so the start of your interruption is kept. On interruption the
+configurable. A phone session always uses the shorter guard, because the phone cancels
+echo itself. With the shorter guard, the 4 trigger frames plus 4 frames (about 128 ms)
+before them are sent to speech recognition; with the longer one, the 15-frame window
+is. The start of your interruption is therefore kept.
+
+When you are heard, the voice goes silent at once but nothing is discarded until the engine
+knows what you said:
+
+- Noise, a listening sound ("mhm", "okay") or the assistant's own words picked up by the
+  microphone: the reply continues where it stopped. "Okay" or "yeah" after a question is
+  an answer and is sent to the agent.
+- "Stop", "wait" or "be quiet" while a reply is running or spoken: the reply ends and
+  nothing is sent to the agent. Sessions it follows keep working. When nothing is running,
+  these words go to the agent like any other request.
+- "Hang up", "end the call" or "goodbye": the conversation ends.
+- Anything else interrupts the reply and is sent to the agent.
+
+Only these whole phrases are commands; "stop the server" is a request. On interruption the
 engine reports `played_ms` and `generated_ms` (reply audio the speaker actually played
 versus audio generated) and a bounded `heard` text (up to 4 KiB: fully played
 sentences plus a word-aligned estimate of the one being played). The desktop

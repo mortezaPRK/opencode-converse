@@ -93,6 +93,8 @@ export class RealtimeSession {
   private awaitingFlush = false;
   private inputItem?: string;
   private hearing = false;
+  /** Input position of speech heard over a reply, until the engine knows it is an interruption. */
+  private heardAt?: number;
   private inputSamples = 0;
 
   constructor(
@@ -300,6 +302,21 @@ export class RealtimeSession {
     }
   }
 
+  private startSpeech() {
+    if (this.heardAt === undefined) return;
+    const start = this.heardAt;
+    this.heardAt = undefined;
+    this.hearing = true;
+    this.inputItem = `item_${randomUUID()}`;
+    this.emit("input_audio_buffer.speech_started", {
+      item_id: this.inputItem,
+      audio_start_ms: Math.floor(start / 24),
+    });
+    if (this.response?.generation !== undefined)
+      this.activeGeneration = this.response.generation + 1n;
+    this.endResponse("cancelled");
+  }
+
   private stopSpeech() {
     if (!this.hearing) return;
     this.hearing = false;
@@ -313,17 +330,24 @@ export class RealtimeSession {
     if (this.closing) return;
     if (message.type === "status") {
       if (message.state === "hearing" && !this.hearing) {
-        this.hearing = true;
-        this.inputItem = `item_${randomUUID()}`;
-        this.emit("input_audio_buffer.speech_started", {
-          item_id: this.inputItem,
-          audio_start_ms: Math.floor(this.inputSamples / 24),
-        });
-        if (this.response?.generation !== undefined)
-          this.activeGeneration = this.response.generation + 1n;
-        this.endResponse("cancelled");
-      } else if (message.state !== "hearing") this.stopSpeech();
+        // Clients drop the reply on speech_started, but it may only be held for an "mhm".
+        this.heardAt ??= this.inputSamples;
+        if (!this.response) this.startSpeech();
+      } else if (message.state !== "hearing") {
+        this.heardAt = undefined;
+        this.stopSpeech();
+      }
+    } else if (message.type === "interrupt") {
+      this.startSpeech();
+    } else if (message.type === "command") {
+      this.startSpeech();
+      this.stopSpeech();
+      if (message.command === "hang_up") {
+        this.socket.close(1000, "Conversation ended");
+        void this.close().catch(() => {});
+      }
     } else if (message.type === "prompt" && !message.from) {
+      this.startSpeech();
       this.stopSpeech();
       const speaker =
         this.participants.find((participant) => participant.id === message.speaker)?.name ??

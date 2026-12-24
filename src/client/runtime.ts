@@ -144,6 +144,12 @@ export function parseEngineMessage(value: unknown): EngineMessage {
   )
     return v as EngineMessage;
   if (
+    v.type === "command" &&
+    exact(v, ["type", "command"]) &&
+    (v.command === "stop" || v.command === "hang_up")
+  )
+    return v as EngineMessage;
+  if (
     v.type === "error" &&
     exact(v, ["type", "code", "message", "fatal"]) &&
     text(v.code) &&

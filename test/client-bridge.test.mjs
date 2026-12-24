@@ -672,17 +672,22 @@ test("interrupted user assistants never become idle announcements", async () => 
   await s.bridge.stop();
 });
 
-test("hearing and mute fence already-delivered background replies before another prompt exists", async () => {
-  for (const activity of ["hearing", "mute"]) {
+test("a stop command and mute fence already-delivered background replies; hearing alone does not", async () => {
+  for (const activity of ["hearing", "stop", "mute"]) {
     const s = setup();
     await s.bridge.start();
     background(s, "worker");
     await tick();
     if (activity === "mute") s.bridge.mute();
     else s.engine({ type: "status", state: "hearing" });
+    if (activity === "stop") s.engine({ type: "command", command: "stop" });
     s.emit("session.text.ended", { assistantMessageID: "worker", ordinal: 0, text: "stale" });
     await tick();
-    assert.equal(s.frames.filter((frame) => frame.type === "announcement").length, 0);
+    // The engine holds or drops what arrives while it is still finding out what was said.
+    assert.equal(
+      s.frames.filter((frame) => frame.type === "announcement").length,
+      activity === "hearing" ? 1 : 0,
+    );
     await s.bridge.stop();
   }
 });
@@ -1643,8 +1648,17 @@ test("preempted background events overtaking the new prompt response retain thei
   await s.bridge.stop();
 });
 
-test("buffered background delivery keeps its receipt generation across hearing or mute", async () => {
-  for (const activity of ["hearing", "mute"]) {
+test("a spoken hang-up stops the conversation", async () => {
+  const s = setup();
+  await s.bridge.start();
+  s.engine({ type: "command", command: "hang_up" });
+  await tick();
+  assert.equal(s.bridge.snapshot().status, "off");
+  assert.deepEqual(s.errors, []);
+});
+
+test("buffered background delivery keeps its receipt generation across a stop command or mute", async () => {
+  for (const activity of ["stop", "mute"]) {
     let accept;
     const s = setup({
       prompt: () =>
@@ -1659,7 +1673,7 @@ test("buffered background delivery keeps its receipt generation across hearing o
     s.emit("session.execution.succeeded", {});
     await tick();
     if (activity === "mute") s.bridge.mute();
-    else s.engine({ type: "status", state: "hearing" });
+    else s.engine({ type: "command", command: "stop" });
     accept({ id: "ours" });
     await tick();
     assert.deepEqual(
@@ -1888,7 +1902,7 @@ test("pause is a local spoken-output gate, not a teardown", async () => {
   assert.equal(s.bridge.snapshot().paused, false, "stop clears the pause overlay");
 });
 
-test("an interrupt records what was heard for display and clears on the next prompt", async () => {
+test("an interrupt records what was heard for display and clears once the next reply is spoken", async () => {
   const s = setup();
   await s.bridge.start();
   await begin(s);
@@ -1899,7 +1913,21 @@ test("an interrupt records what was heard for display and clears on the next pro
   assert.ok(!sent.includes('Hello"'), "heard text never reaches the server");
   s.engine({ type: "prompt", turn: 2, text: "next" });
   await tick();
+  assert.deepEqual(s.bridge.snapshot().interrupted, { heard: "Hello", playedPercent: 25 });
+  s.engine({ type: "status", state: "speaking" });
   assert.equal(s.bridge.snapshot().interrupted, null);
+});
+
+test("a reply cut off after its turn completed is still marked, without interrupting the server", async () => {
+  const s = setup();
+  await s.bridge.start();
+  await begin(s);
+  s.emit("session.execution.succeeded", {});
+  await tick();
+  s.engine({ type: "interrupt", turn: 1, played_ms: 500, generated_ms: 2000, heard: "Hello" });
+  await tick();
+  assert.deepEqual(s.bridge.snapshot().interrupted, { heard: "Hello", playedPercent: 25 });
+  assert.equal(s.calls.filter(([type]) => type === "interrupt").length, 0);
 });
 
 test("reply correlation ignores reasoning, duplicates, foreign sessions and stale assistants", async () => {

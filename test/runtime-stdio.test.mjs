@@ -518,6 +518,7 @@ test(
     assert.equal(result.code, 0);
     assert.deepEqual(playbackTrace(result.stderr), [
       { fixture: "played", text: "Worker finished safely." },
+      { fixture: "played", text: "There's some code on screen." },
     ]);
   },
 );
