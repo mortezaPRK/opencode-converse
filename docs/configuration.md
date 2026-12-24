@@ -420,8 +420,9 @@ everything else to OpenCode gives the same single address without this option.
   single-use token from `POST ${publicBaseURL}/realtime/client_secrets` and presents
   it to `WS /v1/realtime` with `Authorization: Bearer` or the
   `Sec-WebSocket-Protocol` value `openai-insecure-api-key.<token>`. Requesting a token
-  needs a random key that the plugin keeps in `realtime-secret` in its state folder,
-  readable only by you, and gives to OpenCode.
+  needs a key that the plugin gives to OpenCode. It is derived from a random secret in
+  `realtime-secret` in the plugin's state folder, readable only by you, and differs per
+  project, so a call reaches the project it was started from.
 - Use `auth: "none"` only on a private, trusted network such as a personal tailnet,
   where any device that can reach the endpoint can open a voice session.
 

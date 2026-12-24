@@ -1,5 +1,5 @@
 export {
-  bridgeSecret,
+  bridgeKey,
   registerRealtimeHandler,
   type RealtimeRegistration,
   type RealtimeServerOptions,

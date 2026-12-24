@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { Model, Plugin, Provider } from "@opencode/plugin";
 import {
   REALTIME_MODEL,
-  bridgeSecret,
+  bridgeKey,
   registerRealtimeHandler,
   type RealtimeRegistration,
 } from "./realtime/index.js";
@@ -118,8 +118,9 @@ export default Plugin.define({
             const providerID = Provider.ID.make("converse");
             const settings = {
               baseURL: config.publicBaseURL,
-              // OpenCode presents this when it requests a client token, so only it can.
-              ...(config.auth === "ephemeral" ? { apiKey: bridgeSecret() } : {}),
+              // OpenCode presents this when it requests a client token, so only it can, and
+              // the call reaches this location.
+              ...(config.auth === "ephemeral" ? { apiKey: bridgeKey(ctx.location) } : {}),
             };
             const model = {
               ...Model.Info.default(providerID, Model.ID.make(REALTIME_MODEL)),

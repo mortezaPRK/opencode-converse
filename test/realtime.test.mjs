@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { ALREADY_RUNNING, acquireConversationLock } from "../dist/client/lock.js";
 import { parseRealtimeBridgeConfig } from "../dist/config.js";
 import plugin from "../dist/index.js";
-import { bridgeSecret, registerRealtimeHandler } from "../dist/realtime/index.js";
+import { bridgeKey, registerRealtimeHandler } from "../dist/realtime/index.js";
 import { WORKER_UPDATE_MARKER } from "../dist/rpc.js";
 import { parseOptions, Supervisor, SUPERVISOR_KEY } from "../dist/supervisor.js";
 
@@ -231,10 +231,10 @@ function openSocket(baseURL, options) {
   };
 }
 
-async function mint(baseURL, input) {
+async function mint(baseURL, input, directory = DIRECTORY) {
   const response = await fetch(new URL(SECRET_PATH, baseURL), {
     method: "POST",
-    headers: { authorization: `Bearer ${bridgeSecret()}` },
+    headers: { authorization: `Bearer ${bridgeKey({ directory })}` },
     ...(input && { body: JSON.stringify(input) }),
     signal: wait(),
   });
@@ -450,7 +450,6 @@ test("plugin locations share the Realtime listener and hand off new sessions on 
     pluginFixture(t, origin, `${DIRECTORY}/first`),
     pluginFixture(t, origin, `${DIRECTORY}/second`),
   ]);
-  assert.deepEqual(second.providers, first.providers);
 
   assert.equal(first.providers.length, 1);
   const [{ info, models }] = first.providers;
@@ -465,8 +464,13 @@ test("plugin locations share the Realtime listener and hand off new sessions on 
     transports: ["websocket"],
     auth: "ephemeral",
   });
-  assert.deepEqual(models[0].settings, { baseURL: `${origin}/v1`, apiKey: bridgeSecret() });
-  const firstSecret = await mint(origin);
+  const locations = [first, second].map((fixture) => fixture.ctx.location);
+  for (const [index, fixture] of [first, second].entries())
+    assert.deepEqual(fixture.providers[0].models[0].settings, {
+      baseURL: `${origin}/v1`,
+      apiKey: bridgeKey(locations[index]),
+    });
+  const firstSecret = await mint(origin, undefined, locations[0].directory);
   const firstSocket = openSocket(origin, [
     "realtime",
     `openai-insecure-api-key.${firstSecret.value}`,
@@ -474,14 +478,16 @@ test("plugin locations share the Realtime listener and hand off new sessions on 
   assert.equal((await firstSocket.next("session.created")).session.model, MODEL);
   await first.modelListEntered.promise;
 
-  // A token minted under the first handler remains usable by the second.
-  const secondSecret = await mint(origin);
+  // Each token reaches the location it was requested for, whichever loaded first.
+  const staleSecret = await mint(origin, undefined, locations[0].directory);
+  const secondSecret = await mint(origin, undefined, locations[1].directory);
   const headers = { Authorization: `Bearer ${secondSecret.value}` };
   assert.equal(await upgradeStatus(origin, headers), 409);
   const firstDisposal = first.unregister();
   assert.equal((await firstSocket.closed).code, 1001);
   first.modelList.resolve({ data: [] });
   await firstDisposal;
+  assert.equal(await upgradeStatus(origin, { Authorization: `Bearer ${staleSecret.value}` }), 401);
 
   const secondSocket = openSocket(origin, { headers });
   assert.equal((await secondSocket.next("session.created")).session.model, MODEL);
@@ -533,7 +539,7 @@ test("separately loaded Realtime server modules reuse the process listener", asy
   t.after(() => registration.unregister());
   assert.equal(registration.url, server.url);
   await server.unregister();
-  await mint(registration.url);
+  await mint(registration.url, undefined, `${DIRECTORY}/duplicate`);
 });
 
 test("sharePort answers only the Realtime paths on a server that was already listening", async (t) => {
@@ -593,6 +599,84 @@ test("sharePort answers only the Realtime paths on a server that was already lis
   assert.notEqual(Server.prototype.emit, emit);
   await again.server.unregister();
   assert.equal(Server.prototype.emit, emit);
+});
+
+test("a call reaches its own project even when another loaded first", async (t) => {
+  const { server } = await realtimeFixture(t, "ephemeral");
+  const { ctx } = sdkFixture(`${DIRECTORY}/other`);
+  const contexts = [];
+  const other = await registerRealtimeHandler({
+    host: HOST,
+    port: 0,
+    auth: "ephemeral",
+    ctx,
+    supervisor: new Supervisor(ctx, parseOptions(SUPERVISOR_OPTIONS)),
+    packageRoot: ".",
+    runtimeFactory: () => {},
+    bridgeFactory: (options) => {
+      contexts.push(options.target.directory);
+      return { start: async () => {}, stop: async () => {} };
+    },
+  });
+  t.after(() => other.unregister());
+  const { value } = await mint(server.url, undefined, `${DIRECTORY}/other`);
+  const ws = openSocket(server.url, { headers: { Authorization: `Bearer ${value}` } });
+  await ws.next("session.created");
+  while (!contexts.length) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(contexts, [`${DIRECTORY}/other`]);
+});
+
+test("OpenCode's port serves only locations that share it, even without the bridge port", async (t) => {
+  const host = createHttpServer((_req, res) => res.writeHead(204).end());
+  host.on("upgrade", (_req, socket) => socket.destroy());
+  host.listen(0, HOST);
+  await once(host, "listening", { signal: wait() });
+  t.after(() => {
+    host.close();
+    host.closeAllConnections();
+  });
+  const origin = `http://${HOST}:${host.address().port}`;
+  const taken = await listen(t);
+  const warn = t.mock.method(console, "warn", () => {});
+  const emit = Server.prototype.emit;
+  const register = (name, auth, sharePort) => {
+    const { ctx } = sdkFixture(`${DIRECTORY}/${name}`);
+    return registerRealtimeHandler({
+      host: HOST,
+      port: taken.address().port,
+      auth,
+      sharePort,
+      ctx,
+      supervisor: new Supervisor(ctx, parseOptions(SUPERVISOR_OPTIONS)),
+      packageRoot: ".",
+      runtimeFactory: () => {},
+      bridgeFactory: () => ({ start: async () => {}, stop: async () => {} }),
+    });
+  };
+  const keyless = await register("keyless", "none", false);
+  const quiet = await register("quiet", "ephemeral", false);
+  assert.equal(Server.prototype.emit, emit);
+  const sharing = await register("sharing", "ephemeral", true);
+  t.after(() => Promise.all([keyless, quiet, sharing].map((item) => item.unregister())));
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(sharing.url, undefined);
+
+  assert.equal(await upgradeStatus(origin), 401);
+  const request = (directory) =>
+    fetch(new URL(SECRET_PATH, origin), {
+      method: "POST",
+      headers: { authorization: `Bearer ${bridgeKey({ directory })}` },
+      signal: wait(),
+    });
+  assert.equal((await request(`${DIRECTORY}/quiet`)).status, 401);
+  const { value } = await mint(origin, undefined, `${DIRECTORY}/sharing`);
+  const ws = openSocket(origin, { headers: { Authorization: `Bearer ${value}` } });
+  await ws.next("session.created");
+
+  await sharing.unregister();
+  assert.equal((await ws.closed).code, 1001);
+  assert.equal(Server.prototype.emit, emit);
+  assert.equal((await request(`${DIRECTORY}/sharing`)).status, 204);
 });
 
 test("only OpenCode's key can request client secrets", async (t) => {
