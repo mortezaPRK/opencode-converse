@@ -62,6 +62,9 @@ pub struct Controller {
     hearing: Option<u64>,
     /// What the voice had said when the current utterance began, if it was speaking.
     heard_over: Option<String>,
+    /// Turn and speaker the current utterance began over. The turn may complete before the
+    /// words are known, while its reply is still held.
+    held_turn: Option<(u64, usize)>,
     /// Chunks handed to the current generation, for when playback progress is unknown.
     spoken: VecDeque<String>,
     reply: Option<Reply>,
@@ -109,6 +112,7 @@ impl Default for Controller {
             active: false,
             hearing: None,
             heard_over: None,
+            held_turn: None,
             spoken: VecDeque::new(),
             reply: None,
             finished: HashSet::new(),
@@ -418,6 +422,11 @@ impl Controller {
         } else if self.hearing.is_none() {
             self.heard_over = None;
         }
+        if self.active {
+            self.held_turn = Some((self.turn, self.current_speaker()));
+        } else if self.hearing.is_none() {
+            self.held_turn = None;
+        }
         self.hearing = Some(id);
         actions.push(Action::Hold(id));
         self.status(Status::Hearing, out);
@@ -426,10 +435,15 @@ impl Controller {
     fn interrupt(&mut self, id: u64, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
         self.invalidate_announcements();
         self.end_chain();
-        if self.active {
+        let cut = if self.active {
+            Some((self.turn, self.current_speaker()))
+        } else {
+            self.held_turn.filter(|_| self.playing)
+        };
+        if let Some((turn, speaker)) = cut {
             out.push(Engine::Interrupt {
-                turn: self.turn,
-                speaker: Some(self.id_of(self.current_speaker())),
+                turn,
+                speaker: Some(self.id_of(speaker)),
                 played_ms: None,
                 generated_ms: None,
                 heard: None,
@@ -1255,6 +1269,23 @@ mod tests {
                 out.iter().any(|e| matches!(e, Engine::Prompt { .. })),
                 prompts,
                 "{played}"
+            );
+        }
+    }
+    #[test]
+    fn a_turn_that_completes_behind_the_hold_is_still_reported_as_cut_off() {
+        for (reason, reported) in [(Reason::Completed, true), (Reason::Failed, false)] {
+            let mut c = active();
+            reply(&mut c, "A spoken reply.", true);
+            let (mut out, mut a) = (vec![], vec![]);
+            c.hearing(2, &mut out, &mut a);
+            c.host(Host::TurnEnd { turn: 1, reason }, &mut out, &mut a)
+                .unwrap();
+            c.transcript(2, "Something new.".into(), &mut out, &mut a);
+            assert_eq!(
+                out.iter()
+                    .any(|e| matches!(e, Engine::Interrupt { turn: 1, .. })),
+                reported
             );
         }
     }

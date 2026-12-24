@@ -1902,7 +1902,7 @@ test("pause is a local spoken-output gate, not a teardown", async () => {
   assert.equal(s.bridge.snapshot().paused, false, "stop clears the pause overlay");
 });
 
-test("an interrupt records what was heard for display and clears on the next prompt", async () => {
+test("an interrupt records what was heard for display and clears once the next reply is spoken", async () => {
   const s = setup();
   await s.bridge.start();
   await begin(s);
@@ -1913,7 +1913,21 @@ test("an interrupt records what was heard for display and clears on the next pro
   assert.ok(!sent.includes('Hello"'), "heard text never reaches the server");
   s.engine({ type: "prompt", turn: 2, text: "next" });
   await tick();
+  assert.deepEqual(s.bridge.snapshot().interrupted, { heard: "Hello", playedPercent: 25 });
+  s.engine({ type: "status", state: "speaking" });
   assert.equal(s.bridge.snapshot().interrupted, null);
+});
+
+test("a reply cut off after its turn completed is still marked, without interrupting the server", async () => {
+  const s = setup();
+  await s.bridge.start();
+  await begin(s);
+  s.emit("session.execution.succeeded", {});
+  await tick();
+  s.engine({ type: "interrupt", turn: 1, played_ms: 500, generated_ms: 2000, heard: "Hello" });
+  await tick();
+  assert.deepEqual(s.bridge.snapshot().interrupted, { heard: "Hello", playedPercent: 25 });
+  assert.equal(s.calls.filter(([type]) => type === "interrupt").length, 0);
 });
 
 test("reply correlation ignores reasoning, duplicates, foreign sessions and stale assistants", async () => {
