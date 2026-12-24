@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { Model, Plugin, Provider } from "@opencode/plugin";
 import {
   REALTIME_MODEL,
+  bridgeKey,
   registerRealtimeHandler,
   type RealtimeRegistration,
 } from "./realtime/index.js";
@@ -117,9 +118,9 @@ export default Plugin.define({
             const providerID = Provider.ID.make("converse");
             const settings = {
               baseURL: config.publicBaseURL,
-              // Upstream's voice picker requires a configured key for ephemeral
-              // auth. Minting here is keyless; this marker is not a credential.
-              ...(config.auth === "ephemeral" ? { apiKey: "converse-local" } : {}),
+              // OpenCode presents this when it requests a client token, so only it can, and
+              // the call reaches this location.
+              ...(config.auth === "ephemeral" ? { apiKey: bridgeKey(ctx.location) } : {}),
             };
             const model = {
               ...Model.Info.default(providerID, Model.ID.make(REALTIME_MODEL)),

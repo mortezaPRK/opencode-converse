@@ -1,4 +1,5 @@
 export {
+  bridgeKey,
   registerRealtimeHandler,
   type RealtimeRegistration,
   type RealtimeServerOptions,

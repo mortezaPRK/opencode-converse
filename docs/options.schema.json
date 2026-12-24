@@ -36,7 +36,12 @@
           "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\s\\\\]+(?:/[^?#\\s\\\\]*)?$",
           "description": "OpenCode-facing HTTP or HTTPS API base URL, including /v1. Required when the bridge is enabled."
         },
-        "auth": { "enum": ["ephemeral", "none"], "default": "ephemeral" }
+        "auth": { "enum": ["ephemeral", "none"], "default": "ephemeral" },
+        "sharePort": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also answer the Realtime paths on OpenCode's own port. Requires ephemeral auth. Relies on OpenCode internals that an update may change."
+        }
       },
       "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
       "then": { "required": ["publicBaseURL"] }

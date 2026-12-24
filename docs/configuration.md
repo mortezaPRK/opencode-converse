@@ -340,6 +340,7 @@ Converse. It is off by default and changes nothing until you enable it.
 | `port`          | `8765`        | Integer `0`–`65535`. Local port for `POST /v1/realtime/client_secrets` and `WS /v1/realtime`.                                                                            |
 | `publicBaseURL` | none          | Required when `enabled: true`. Public `https://` (or `http://`) base URL ending in `/v1` that OpenCode clients can reach, for example `https://<mac>.tailnet.ts.net/v1`. |
 | `auth`          | `"ephemeral"` | `"ephemeral"` or `"none"`. See [Security](#security-note).                                                                                                               |
+| `sharePort`     | `false`       | Also answer on OpenCode's own port. Requires `auth: "ephemeral"`. See [Use OpenCode's own port](#use-opencodes-own-port).                                                |
 
 ### How it works
 
@@ -378,6 +379,31 @@ OpenTunnel works the same way: point its HTTPS tunnel at `http://127.0.0.1:8765`
 use the tunnel's public URL, ending in `/v1`, as `publicBaseURL`. Restart the
 conversation after changing any of these options.
 
+### Use OpenCode's own port
+
+If your phone already reaches OpenCode, `sharePort` lets voice use the same address, with
+no second port to expose. Set `publicBaseURL` to OpenCode's own address plus `/v1`:
+
+```jsonc
+"realtimeBridge": {
+  "enabled": true,
+  "publicBaseURL": "http://<your-mac>.local:<opencode-port>/v1",
+  "sharePort": true
+}
+```
+
+Restart OpenCode afterwards. The plugin then answers `/v1/realtime` and
+`/v1/realtime/client_secrets` on OpenCode's port and leaves every other request alone.
+
+- OpenCode offers plugins no supported way to do this. The plugin hooks the HTTP server in
+  OpenCode's process, so an OpenCode update can break it. The bridge's own `port` keeps
+  working: to go back, point `publicBaseURL` at it.
+- The two paths do not ask for OpenCode's password; the client token below protects them.
+- The paths work once OpenCode has loaded a project with this plugin.
+
+If you already run a reverse proxy, routing `/v1/realtime*` to the bridge's `port` and
+everything else to OpenCode gives the same single address without this option.
+
 ### Connect from the OpenCode iOS app
 
 1. Make sure the Mac runs OpenCode with Converse and the Tailscale or OpenTunnel
@@ -393,7 +419,10 @@ conversation after changing any of these options.
 - Keep `auth: "ephemeral"` (the default). OpenCode requests a short-lived,
   single-use token from `POST ${publicBaseURL}/realtime/client_secrets` and presents
   it to `WS /v1/realtime` with `Authorization: Bearer` or the
-  `Sec-WebSocket-Protocol` value `openai-insecure-api-key.<token>`.
+  `Sec-WebSocket-Protocol` value `openai-insecure-api-key.<token>`. Requesting a token
+  needs a key that the plugin gives to OpenCode. It is derived from a random secret in
+  `realtime-secret` in the plugin's state folder, readable only by you, and differs per
+  project, so a call reaches the project it was started from.
 - Use `auth: "none"` only on a private, trusted network such as a personal tailnet,
   where any device that can reach the endpoint can open a voice session.
 

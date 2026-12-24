@@ -1,7 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, statSync, truncateSync } from "node:fs";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  appendFileSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, Server, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { object, type RealtimeBridgeConfig } from "../config.js";
 import { stateDir } from "../client/engine.js";
@@ -23,15 +32,22 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const SHUTDOWN_REASON = "Converse Realtime is shutting down";
 
 export interface RealtimeServerOptions
-  extends RealtimeSessionOptions, Pick<RealtimeBridgeConfig, "host" | "port" | "auth"> {}
+  extends RealtimeSessionOptions, Pick<RealtimeBridgeConfig, "host" | "port" | "auth"> {
+  sharePort?: boolean;
+}
 
 export interface RealtimeRegistration {
   url?: string;
   unregister(): Promise<void>;
 }
 
+/** A registered location. Its key is how OpenCode names the location when it requests a token. */
+interface Handler extends RealtimeServerOptions {
+  key: string;
+}
+
 interface Connection {
-  handler: RealtimeServerOptions;
+  handler: Handler;
   model: string;
   socket?: RealtimeSocket;
   session?: RealtimeSession;
@@ -39,8 +55,8 @@ interface Connection {
 }
 
 interface SharedListener {
-  handlers: Set<RealtimeServerOptions>;
-  ready: Promise<Awaited<ReturnType<typeof startRealtimeListener>> | undefined>;
+  handlers: Set<Handler>;
+  ready: ReturnType<typeof startRealtimeListener>;
   closing?: Promise<void>;
 }
 
@@ -54,6 +70,7 @@ export async function registerRealtimeHandler(
   options: RealtimeServerOptions,
 ): Promise<RealtimeRegistration> {
   const { host, port } = options;
+  const handler = { ...options, key: bridgeKey(options.ctx.location) };
   const address = `${host.includes(":") ? `[${host}]` : host}:${port}`;
   let entry = listeners.get(address);
   // Keep the address reserved until the previous transport has stopped.
@@ -62,30 +79,26 @@ export async function registerRealtimeHandler(
     entry = listeners.get(address);
   }
   if (!entry) {
-    const handlers = new Set<RealtimeServerOptions>();
-    // Share the bind attempt even if it fails, so each location can still load.
-    const ready = startRealtimeListener(host, port, handlers).catch((error: unknown) => {
-      console.warn(`Converse Realtime could not listen on ${address}:`, error);
-      return undefined;
-    });
-    entry = { handlers, ready };
+    const handlers = new Set<Handler>();
+    entry = { handlers, ready: startRealtimeListener(host, port, handlers) };
     listeners.set(address, entry);
   }
   const shared = entry;
-  const handler = { ...options };
   shared.handlers.add(handler);
   const listener = await shared.ready;
+  listener.updateSharing();
   let disposal: Promise<void> | undefined;
   return {
-    url: listener?.url,
+    url: listener.url,
     unregister() {
       if (disposal) return disposal;
       shared.handlers.delete(handler);
+      listener.updateSharing();
       if (shared.handlers.size) {
-        disposal = Promise.resolve(listener?.disconnect(handler));
+        disposal = Promise.resolve(listener.disconnect(handler));
       } else {
         shared.closing = disposal = Promise.resolve()
-          .then(() => listener?.close())
+          .then(() => listener.close())
           .finally(() => listeners.delete(address));
       }
       return disposal;
@@ -123,6 +136,10 @@ interface BunAPI {
 
 function isUpgrade(value: string | null | undefined) {
   return value?.toLowerCase() === "websocket";
+}
+
+function bearer(authorization: string | null | undefined) {
+  return /^Bearer\s+(\S+)$/iu.exec(authorization ?? "")?.[1];
 }
 
 function protocols(value: string | null | undefined) {
@@ -309,20 +326,142 @@ function logRequest(
   );
 }
 
-async function startRealtimeListener(
-  host: string,
-  bindPort: number,
-  handlers: Set<RealtimeServerOptions>,
-) {
-  const tokens = new Map<string, number>();
+/**
+ * Key OpenCode presents to request client tokens for one location. OpenCode uses the settings of
+ * the location the call is for, so the key also says which project the call belongs to.
+ */
+export function bridgeKey(location: { directory: string; workspaceID?: string }): string {
+  return createHmac("sha256", bridgeSecret())
+    .update(JSON.stringify([location.directory, location.workspaceID ?? null]))
+    .digest("base64url");
+}
+
+/** Kept in a private file because several OpenCode processes may use the one bridge that got the port. */
+function bridgeSecret(): string {
+  const directory = stateDir();
+  const file = join(directory, "realtime-secret");
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  mkdirSync(directory, { recursive: true });
+  const staged = `${file}.${randomBytes(8).toString("hex")}`;
+  writeFileSync(staged, randomBytes(32).toString("base64url"), { mode: 0o600 });
+  try {
+    // Unlike a rename, a link never replaces a secret another process just published.
+    linkSync(staged, file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally {
+    rmSync(staged, { force: true });
+  }
+  return readFileSync(file, "utf8");
+}
+
+function sameKey(a: string, b: string) {
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
+
+/** One bridge that also answers on OpenCode's port. */
+interface Sharer {
+  /** The request carries a key or token this bridge gave out. */
+  claims(request: IncomingMessage): boolean;
+  onRequest(request: IncomingMessage, response: ServerResponse): void;
+  onUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void;
+}
+
+const SHARING = Symbol.for("@mortz.prk/opencode-converse/realtime-sharing");
+const sharingGlobal = globalThis as typeof globalThis & {
+  [SHARING]?: { sharers: Set<Sharer>; unpatch?: () => void };
+};
+const sharing = (sharingGlobal[SHARING] ??= { sharers: new Set() });
+
+/** Marks a bridge's own server, which answers for itself. */
+const DEDICATED = Symbol.for("@mortz.prk/opencode-converse/realtime-server");
+
+/**
+ * Answer the Realtime paths on every other node:http server in this process. OpenCode has no plugin
+ * HTTP routes, but its listener is such a server and plugins share its process. The prototype
+ * is patched because plugins load after the listener started and cannot reach the instance.
+ */
+function shareServers(sharer: Sharer): () => void {
+  sharing.sharers.add(sharer);
+  sharing.unpatch ??= patchServers(sharing.sharers);
+  return () => {
+    sharing.sharers.delete(sharer);
+    if (sharing.sharers.size) return;
+    sharing.unpatch?.();
+    sharing.unpatch = undefined;
+  };
+}
+
+function patchServers(sharers: Set<Sharer>): () => void {
+  const prototype = Server.prototype;
+  const own = Object.hasOwn(prototype, "emit");
+  const original = prototype.emit as (this: Server, event: string, ...args: unknown[]) => boolean;
+  let shared = true;
+  const emit = function (this: Server, event: string, ...args: unknown[]): boolean {
+    if (shared && (event === "request" || event === "upgrade") && !(DEDICATED in this)) {
+      const request = args[0] as IncomingMessage;
+      const path = request.url?.split("?", 1)[0];
+      if (path === SECRET_PATH || path === REALTIME_PATH) {
+        // Projects may configure different bridges. A request none of them knows is refused
+        // by any one of them.
+        const all = [...sharers];
+        const sharer = all.find((candidate) => candidate.claims(request)) ?? all[0]!;
+        if (event === "request") sharer.onRequest(request, args[1] as ServerResponse);
+        else sharer.onUpgrade(request, args[1] as Duplex, args[2] as Buffer);
+        return true;
+      }
+    }
+    return original.call(this, event, ...args);
+  };
+  prototype.emit = emit;
+  return () => {
+    shared = false;
+    // Someone else (such as tracing) may have wrapped it since; then it stays as a pass-through.
+    if (prototype.emit !== emit) return;
+    if (own) prototype.emit = original;
+    else delete (prototype as Partial<Server>).emit;
+  };
+}
+
+async function startRealtimeListener(host: string, bindPort: number, handlers: Set<Handler>) {
+  /** Outstanding client tokens and the location each was requested for. */
+  const tokens = new Map<string, { expiry: number; key: string }>();
   let active: Connection | undefined;
   let closing: Promise<void> | undefined;
 
   const prune = (now: number) => {
-    for (const [token, expiry] of tokens) if (expiry <= now) tokens.delete(token);
+    for (const [token, { expiry }] of tokens) if (expiry <= now) tokens.delete(token);
   };
-  const mint = (text: string | undefined): Response => {
+  // `shared`: the request came in on OpenCode's port, which only opted-in locations may use.
+  const reachable = (shared: boolean) =>
+    [...handlers].filter((handler) => !shared || handler.sharePort);
+  const keyHolder = (authorization: string | null | undefined, shared: boolean) => {
+    const offered = bearer(authorization) ?? "";
+    return reachable(shared).find(({ auth, key }) => auth === "ephemeral" && sameKey(offered, key));
+  };
+  const knownToken = (authorization: string | null | undefined, offered: string[]) =>
+    [
+      bearer(authorization),
+      ...offered
+        .filter((item) => item.startsWith(TOKEN_PROTOCOL))
+        .map((item) => item.slice(TOKEN_PROTOCOL.length)),
+    ].find((item) => item !== undefined && tokens.has(item));
+  const mint = (
+    authorization: string | null | undefined,
+    text: string | undefined,
+    shared: boolean,
+  ): Response => {
     if (!handlers.size || closing) return new Response("Service Unavailable", { status: 503 });
+    const handler = keyHolder(authorization, shared);
+    if (!handler) {
+      diagnostic("Converse Realtime client secret rejected: 401 Unauthorized");
+      return new Response("Unauthorized", { status: 401 });
+    }
     if (text === undefined) return new Response("Payload Too Large", { status: 413 });
     let seconds = 60;
     try {
@@ -348,34 +487,34 @@ async function startRealtimeListener(
     const value = `ek_converse_${randomBytes(24).toString("base64url")}`;
     const expiry = now + seconds * 1000;
     const expires_at = Math.floor(expiry / 1000);
-    tokens.set(value, expiry);
+    tokens.set(value, { expiry, key: handler.key });
     return Response.json({ value, expires_at }, { headers: { "Cache-Control": "no-store" } });
   };
 
-  const authorize = (authorization?: string | null, offered: string[] = []) => {
-    // Set iteration preserves registration order across location reloads.
-    const handler = handlers.values().next().value;
-    if (!handler || closing) return { status: 503, reason: "Service Unavailable" };
+  const authorize = (
+    authorization: string | null | undefined,
+    offered: string[],
+    shared: boolean,
+  ) => {
+    if (!handlers.size || closing) return { status: 503, reason: "Service Unavailable" };
     const rejected = (status: number, reason: string) => {
       diagnostic(`Converse Realtime upgrade rejected: ${status} ${reason}`);
       return { status, reason };
     };
-    let token: string | undefined;
-    if (handler.auth === "ephemeral") {
-      prune(Date.now());
-      const bearer = /^Bearer\s+(\S+)$/iu.exec(authorization ?? "")?.[1];
-      token = [
-        bearer,
-        ...offered
-          .filter((item) => item.startsWith(TOKEN_PROTOCOL))
-          .map((item) => item.slice(TOKEN_PROTOCOL.length)),
-      ].find((item) => item !== undefined && tokens.has(item));
-      if (!token) return rejected(401, "Unauthorized");
-    }
+    prune(Date.now());
+    const token = knownToken(authorization, offered);
+    const key = token && tokens.get(token)?.key;
+    // Keyless locations cannot be told apart, so the first one registered answers.
+    const handler = key
+      ? reachable(shared).find((candidate) => candidate.key === key)
+      : shared
+        ? undefined
+        : reachable(shared).find((candidate) => candidate.auth === "none");
+    if (!handler) return rejected(401, "Unauthorized");
     if (active) return rejected(409, "Conflict");
     return { handler, token, protocol: offered.includes("realtime") ? "realtime" : undefined };
   };
-  const reserve = (url: URL, handler: RealtimeServerOptions): Connection =>
+  const reserve = (url: URL, handler: Handler): Connection =>
     (active = { handler, model: url.searchParams.get("model") || REALTIME_MODEL });
   const open = (connection: Connection, socket: RealtimeSocket) => {
     if (closing || connection.done) return socket.close(1001, SHUTDOWN_REASON);
@@ -402,169 +541,204 @@ async function startRealtimeListener(
     }
   };
 
-  let stop: () => void | Promise<void>;
-  let port: number;
-  const bun = (globalThis as typeof globalThis & { Bun?: BunAPI }).Bun;
-  if (typeof bun?.serve === "function") {
-    const server = bun.serve({
-      hostname: host,
-      port: bindPort,
-      fetch(request, server) {
-        logRequest(request.method, request.url, (name) => request.headers.get(name));
-        const url = new URL(request.url);
-        if (url.pathname === SECRET_PATH && request.method === "POST") {
-          // Bun's Fetch body is an async iterable, including when streamed.
-          const body = request.body as
-            | (ReadableStream<Uint8Array> & AsyncIterable<Uint8Array>)
-            | null;
-          return body
-            ? readBody(body).then(mint, () => new Response("Bad Request", { status: 400 }))
-            : mint("");
-        }
-        if (url.pathname !== REALTIME_PATH || request.method !== "GET")
-          return new Response("Not Found", { status: 404 });
-        if (!isUpgrade(request.headers.get("Upgrade")))
-          return new Response("Upgrade Required", { status: 426 });
-        const auth = authorize(
-          request.headers.get("Authorization"),
-          protocols(request.headers.get("Sec-WebSocket-Protocol")),
-        );
-        if (!auth.handler) return new Response(auth.reason, { status: auth.status });
-        const connection = reserve(url, auth.handler);
-        if (
-          !server.upgrade(request, {
-            data: connection,
-            headers: auth.protocol ? { "Sec-WebSocket-Protocol": auth.protocol } : undefined,
-          })
-        ) {
-          active = undefined;
-          return new Response("Bad WebSocket upgrade", { status: 400 });
-        }
-        if (auth.token) tokens.delete(auth.token);
-        return undefined;
-      },
-      websocket: {
-        maxPayloadLength: MAX_MESSAGE,
-        backpressureLimit: MAX_MESSAGE * 3,
-        closeOnBackpressureLimit: true,
-        idleTimeout: 0,
-        open(socket) {
-          open(socket.data, socket);
-        },
-        message(socket, text) {
-          if (typeof text === "string") socket.data.session?.receive(text);
-          else socket.close(1003, "Text frames required");
-        },
-        close(socket) {
-          void release(socket.data);
-        },
-      },
-    });
-    stop = () => server.stop(true);
-    port = server.port;
-  } else {
-    const requestURL = (request: IncomingMessage) =>
-      new URL(request.url ?? "/", "http://localhost");
-    const server = createServer((request, response) => {
-      void (async () => {
-        logRequest(
-          request.method,
-          request.url,
-          (name) => request.headers[name],
-          request.socket.remoteAddress,
-        );
-        const url = requestURL(request);
-        if (url.pathname === SECRET_PATH && request.method === "POST")
-          return httpResponse(
-            response,
-            mint(await readBody(request.iterator({ destroyOnReturn: false }))),
-          );
-        const status = url.pathname === REALTIME_PATH && request.method === "GET" ? 426 : 404;
-        response.writeHead(status).end();
-      })().catch(() => {
-        if (!response.headersSent && !response.destroyed) response.writeHead(400).end();
-      });
-    });
-    server.on("upgrade", (request, socket, head) => {
+  const requestURL = (request: IncomingMessage) => new URL(request.url ?? "/", "http://localhost");
+  const onRequest = (request: IncomingMessage, response: ServerResponse, shared: boolean) => {
+    void (async () => {
       logRequest(
         request.method,
         request.url,
         (name) => request.headers[name],
         request.socket.remoteAddress,
       );
-      const reject = (status: number, reason: string) => {
-        socket.on("error", () => socket.destroy());
-        socket.end(
-          `HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
-          () => socket.destroy(),
+      const url = requestURL(request);
+      if (url.pathname === SECRET_PATH && request.method === "POST")
+        return httpResponse(
+          response,
+          mint(
+            request.headers.authorization,
+            await readBody(request.iterator({ destroyOnReturn: false })),
+            shared,
+          ),
         );
-      };
-      let url: URL;
-      try {
-        url = requestURL(request);
-      } catch {
-        return reject(400, "Bad Request");
-      }
-      if (url.pathname !== REALTIME_PATH || request.method !== "GET")
-        return reject(404, "Not Found");
-      const key = request.headers["sec-websocket-key"];
-      if (
-        !isUpgrade(request.headers.upgrade) ||
-        request.headers["sec-websocket-version"] !== "13" ||
-        typeof key !== "string" ||
-        !/^[A-Za-z0-9+/]{22}==$/.test(key) ||
-        Buffer.from(key, "base64").toString("base64") !== key
-      )
-        return reject(400, "Bad Request");
-      const offered = protocols(request.headers["sec-websocket-protocol"]);
-      const auth = authorize(request.headers.authorization, offered);
-      if (!auth.handler) return reject(auth.status, auth.reason);
-      const connection = reserve(url, auth.handler);
-      if (auth.token) tokens.delete(auth.token);
-      const accept = createHash("sha1")
-        .update(key + WS_GUID)
-        .digest("base64");
-      socket.write(
-        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n${auth.protocol ? "Sec-WebSocket-Protocol: realtime\r\n" : ""}\r\n`,
+      const status = url.pathname === REALTIME_PATH && request.method === "GET" ? 426 : 404;
+      response.writeHead(status).end();
+    })().catch(() => {
+      if (!response.headersSent && !response.destroyed) response.writeHead(400).end();
+    });
+  };
+  const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer, shared: boolean) => {
+    logRequest(
+      request.method,
+      request.url,
+      (name) => request.headers[name],
+      request.socket.remoteAddress,
+    );
+    const reject = (status: number, reason: string) => {
+      socket.on("error", () => socket.destroy());
+      socket.end(
+        `HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+        () => socket.destroy(),
       );
-      open(
-        connection,
-        nodeSocket(
-          socket,
-          head,
-          (text) => connection.session?.receive(text),
-          () => {
-            void release(connection);
+    };
+    let url: URL;
+    try {
+      url = requestURL(request);
+    } catch {
+      return reject(400, "Bad Request");
+    }
+    if (url.pathname !== REALTIME_PATH || request.method !== "GET") return reject(404, "Not Found");
+    const key = request.headers["sec-websocket-key"];
+    if (
+      !isUpgrade(request.headers.upgrade) ||
+      request.headers["sec-websocket-version"] !== "13" ||
+      typeof key !== "string" ||
+      !/^[A-Za-z0-9+/]{22}==$/.test(key) ||
+      Buffer.from(key, "base64").toString("base64") !== key
+    )
+      return reject(400, "Bad Request");
+    const offered = protocols(request.headers["sec-websocket-protocol"]);
+    const auth = authorize(request.headers.authorization, offered, shared);
+    if (!auth.handler) return reject(auth.status, auth.reason);
+    const connection = reserve(url, auth.handler);
+    if (auth.token) tokens.delete(auth.token);
+    const accept = createHash("sha1")
+      .update(key + WS_GUID)
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n${auth.protocol ? "Sec-WebSocket-Protocol: realtime\r\n" : ""}\r\n`,
+    );
+    open(
+      connection,
+      nodeSocket(
+        socket,
+        head,
+        (text) => connection.session?.receive(text),
+        () => {
+          void release(connection);
+        },
+      ),
+    );
+  };
+
+  const authority = host.includes(":") ? `[${host}]` : host;
+  let unshare: (() => void) | undefined;
+  let stop: () => void | Promise<void> = () => {};
+  let port: number | undefined;
+  const bun = (globalThis as typeof globalThis & { Bun?: BunAPI }).Bun;
+  try {
+    if (typeof bun?.serve === "function") {
+      const server = bun.serve({
+        hostname: host,
+        port: bindPort,
+        fetch(request, server) {
+          logRequest(request.method, request.url, (name) => request.headers.get(name));
+          const url = new URL(request.url);
+          if (url.pathname === SECRET_PATH && request.method === "POST") {
+            // Bun's Fetch body is an async iterable, including when streamed.
+            const body = request.body as
+              | (ReadableStream<Uint8Array> & AsyncIterable<Uint8Array>)
+              | null;
+            const authorization = request.headers.get("Authorization");
+            return body
+              ? readBody(body).then(
+                  (text) => mint(authorization, text, false),
+                  () => new Response("Bad Request", { status: 400 }),
+                )
+              : mint(authorization, "", false);
+          }
+          if (url.pathname !== REALTIME_PATH || request.method !== "GET")
+            return new Response("Not Found", { status: 404 });
+          if (!isUpgrade(request.headers.get("Upgrade")))
+            return new Response("Upgrade Required", { status: 426 });
+          const auth = authorize(
+            request.headers.get("Authorization"),
+            protocols(request.headers.get("Sec-WebSocket-Protocol")),
+            false,
+          );
+          if (!auth.handler) return new Response(auth.reason, { status: auth.status });
+          const connection = reserve(url, auth.handler);
+          if (
+            !server.upgrade(request, {
+              data: connection,
+              headers: auth.protocol ? { "Sec-WebSocket-Protocol": auth.protocol } : undefined,
+            })
+          ) {
+            active = undefined;
+            return new Response("Bad WebSocket upgrade", { status: 400 });
+          }
+          if (auth.token) tokens.delete(auth.token);
+          return undefined;
+        },
+        websocket: {
+          maxPayloadLength: MAX_MESSAGE,
+          backpressureLimit: MAX_MESSAGE * 3,
+          closeOnBackpressureLimit: true,
+          idleTimeout: 0,
+          open(socket) {
+            open(socket.data, socket);
           },
-        ),
-      );
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(bindPort, host, () => {
-        server.removeListener("error", reject);
-        resolve();
+          message(socket, text) {
+            if (typeof text === "string") socket.data.session?.receive(text);
+            else socket.close(1003, "Text frames required");
+          },
+          close(socket) {
+            void release(socket.data);
+          },
+        },
       });
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Converse Realtime did not bind");
-    port = address.port;
-    stop = () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-        server.closeAllConnections();
+      stop = () => server.stop(true);
+      port = server.port;
+    } else {
+      const server = createServer((request, response) => onRequest(request, response, false));
+      server.on("upgrade", (request, socket, head) => onUpgrade(request, socket, head, false));
+      Object.assign(server, { [DEDICATED]: true });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(bindPort, host, () => {
+          server.removeListener("error", reject);
+          resolve();
+        });
       });
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Converse Realtime did not bind");
+      port = address.port;
+      stop = () =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+          server.closeAllConnections();
+        });
+    }
+  } catch (error) {
+    // Usually another OpenCode process has the port. Locations still load and can share theirs.
+    console.warn(`Converse Realtime could not listen on ${authority}:${bindPort}:`, error);
   }
 
   return {
-    url: `http://${host.includes(":") ? `[${host}]` : host}:${port}`,
-    async disconnect(handler: RealtimeServerOptions) {
+    url: port === undefined ? undefined : `http://${authority}:${port}`,
+    /** Answer on OpenCode's port exactly while some location asks for it. */
+    updateSharing() {
+      if (!closing && reachable(true).length)
+        unshare ??= shareServers({
+          claims: ({ headers }) =>
+            !!keyHolder(headers.authorization, true) ||
+            !!knownToken(headers.authorization, protocols(headers["sec-websocket-protocol"])),
+          onRequest: (request, response) => onRequest(request, response, true),
+          onUpgrade: (request, socket, head) => onUpgrade(request, socket, head, true),
+        });
+      else {
+        unshare?.();
+        unshare = undefined;
+      }
+    },
+    async disconnect(handler: Handler) {
       const connection = active;
       if (connection?.handler !== handler) return;
       await disconnect(connection);
     },
     close() {
       closing ??= Promise.resolve().then(async () => {
+        unshare?.();
         tokens.clear();
         const connection = active;
         const disconnected = connection ? disconnect(connection) : undefined;
