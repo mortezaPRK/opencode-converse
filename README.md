@@ -261,7 +261,7 @@ The engine and speech-model locations are fixed under the app state folder.
 There is no engine, data, or model path option and no `CONVERSE_BIN` override.
 The plugin downloads this version's pinned engine into `<state>/bin/<version>/` on first use,
 and speech models stay in `<state>/models` so they are reused across engine
-versions. `asrThreads`, `ttsThreads`, `endpointing`, `acknowledgement`, `echoCancellation`, and `agentChat` are the only runtime tuning
+versions. `asrThreads`, `ttsThreads`, `endpointing`, `acknowledgement`, `echoCancellation`, `agentChat`, `wakeWord`, and `wakeTimeoutSeconds` are the only runtime tuning
 options, plus `agents` (see [`docs/configuration.md`](docs/configuration.md#agents)),
 for example `"agents": [{ "name": "Ada", "voice": "zoey" }, { "name": "Grace", "voice": "easton" }]`.
 Say "Ada, …" or "…, Grace" to address one; unnamed speech goes to the first agent.

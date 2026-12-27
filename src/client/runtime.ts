@@ -77,6 +77,10 @@ export function runtimeSettings(value: RuntimeConfig | undefined): LocalSettings
     ...(config.acknowledgement === undefined ? {} : { acknowledgement: config.acknowledgement }),
     ...(config.echoCancellation === undefined ? {} : { echoCancellation: config.echoCancellation }),
     ...(config.agentChat === undefined ? {} : { agentChat: config.agentChat }),
+    ...(config.wakeWord === undefined ? {} : { wakeWord: config.wakeWord }),
+    ...(config.wakeTimeoutSeconds === undefined
+      ? {}
+      : { wakeTimeoutSeconds: config.wakeTimeoutSeconds }),
     participants: resolveRoster(config.agents),
   };
 }
@@ -107,7 +111,9 @@ export function parseEngineMessage(value: unknown): EngineMessage {
     exactOptional(v, ["type", "state"], ["speaker"]) &&
     (v.speaker === undefined || speaker(v.speaker)) &&
     typeof v.state === "string" &&
-    ["loading", "listening", "hearing", "thinking", "speaking", "muted"].includes(v.state)
+    ["loading", "listening", "hearing", "thinking", "speaking", "muted", "standby"].includes(
+      v.state,
+    )
   )
     return v as EngineMessage;
   if (v.type === "idle" && exact(v, ["type", "idle"]) && typeof v.idle === "boolean")

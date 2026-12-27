@@ -444,6 +444,11 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
                 return 1;
             }
         }
+        let mut standby = vec![];
+        controller.poll_standby(std::time::Instant::now(), &mut standby);
+        if emit(&standby).is_err() {
+            return 1;
+        }
         let input = match rx.recv_timeout(Duration::from_millis(10)) {
             Ok(input) => input,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -479,6 +484,14 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
                     controller.set_roster(participants);
                 }
                 controller.agent_chat = settings.agent_chat_enabled();
+                if let Some(word) = settings.wake_word.clone() {
+                    let timeout = settings
+                        .wake_timeout_seconds
+                        .map_or(controller::WAKE_TIMEOUT, |seconds| {
+                            Duration::from_secs(seconds.into())
+                        });
+                    controller.set_wake(word, timeout);
+                }
                 if mode == Mode::Fixture {
                     controller.ready(&mut out, &mut actions);
                     controller.hearing_over(1, None, &mut out, &mut actions);

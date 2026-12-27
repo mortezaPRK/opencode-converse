@@ -7,7 +7,16 @@ import {
   PRESENCE_ERROR_MS,
 } from "../dist/presence.js";
 
-const states = ["off", "loading", "listening", "hearing", "thinking", "speaking", "muted"];
+const states = [
+  "off",
+  "loading",
+  "listening",
+  "hearing",
+  "thinking",
+  "speaking",
+  "muted",
+  "standby",
+];
 
 test("every voice state names itself, its detail and its artwork", () => {
   const labels = new Set();

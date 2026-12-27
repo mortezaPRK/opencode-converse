@@ -277,6 +277,20 @@ after an interruption), so the filter stays adapted across interruptions. It add
 and room and has not been verified on real hardware; use `"off"` (and headphones) if it
 misbehaves. There is no environment override.
 
+## Wake word
+
+Set `wakeWord` (2 to 16 ASCII letters, for example `"Morpheus"`) to have the
+conversation start in **standby**: the microphone is open and speech is recognized
+locally, but nothing is sent to an agent until an utterance starts with the wake word
+("Morpheus, run the tests" or "Hey Morpheus"). With named agents, addressing one by name
+also wakes it. Small recognition mistakes are tolerated in longer words.
+
+Once awake, follow-ups need no wake word. It returns to standby when you say "stop"
+(also "stop it", "stop that" or "stop listening"), which also cancels the running turn, or
+after `wakeTimeoutSeconds` (default 30) of silence. Time spent working or speaking does
+not count. Background updates are held while in standby. Without `wakeWord`, every
+utterance is answered.
+
 ## Barge-in
 
 While the assistant speaks, the interrupt guard depends on `echoCancellation`. With it

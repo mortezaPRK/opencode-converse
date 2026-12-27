@@ -1,5 +1,5 @@
 use crate::chain::{Chain, Limits};
-use crate::intent::{classify, Intent};
+use crate::intent::{classify, sleeps, Intent};
 use crate::protocol::{Command, Engine, Host, Participant, Reason, Status, MAX_TEXT_BYTES};
 use crate::speech::Speech;
 use std::collections::{HashSet, VecDeque};
@@ -28,6 +28,16 @@ pub enum Action {
     /// Voice for every following `Speak`/`Ack` until the next `Cancel`, which resets it to
     /// `default`. Only emitted when it differs from the voice already in force.
     Voice(String),
+}
+
+/// Silence before an awake conversation returns to standby, unless configured.
+pub const WAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Wake {
+    word: String,
+    timeout: Duration,
+    awake: bool,
+    quiet_since: Option<Instant>,
 }
 
 /// Replies from other speakers waiting for the floor. Bounded by count and bytes.
@@ -101,6 +111,8 @@ pub struct Controller {
     /// The last complete reply of the current turn: who said it and what, for hand-offs.
     last_final: Option<(usize, String)>,
     idle_sent: bool,
+    /// Set once from the init settings; absent means always awake.
+    wake: Option<Wake>,
 }
 
 impl Default for Controller {
@@ -139,6 +151,7 @@ impl Default for Controller {
             limits: Limits::default(),
             last_final: None,
             idle_sent: false,
+            wake: None,
         }
     }
 }
@@ -149,6 +162,50 @@ impl Controller {
         if !roster.is_empty() {
             self.roster = roster;
         }
+    }
+    /// Require a wake word. Called once, before the conversation is ready.
+    pub fn set_wake(&mut self, word: String, timeout: Duration) {
+        self.wake = Some(Wake {
+            word,
+            timeout,
+            awake: false,
+            quiet_since: None,
+        });
+    }
+    fn asleep(&self) -> bool {
+        self.wake.as_ref().is_some_and(|wake| !wake.awake)
+    }
+    fn set_awake(&mut self, awake: bool) {
+        if let Some(wake) = &mut self.wake {
+            wake.awake = awake;
+            wake.quiet_since = None;
+        }
+    }
+    /// Return to standby after a long enough silence. Work in progress never counts as
+    /// silence, and ignored noise does not restart the countdown.
+    pub fn poll_standby(&mut self, now: Instant, out: &mut Vec<Engine>) {
+        let busy = !self.ready
+            || self.muted
+            || self.paused
+            || self.active
+            || self.playing
+            || self.reply.is_some()
+            || !self.queue.is_empty();
+        let hearing = self.hearing.is_some();
+        let Some(wake) = self.wake.as_mut().filter(|wake| wake.awake) else {
+            return;
+        };
+        if busy {
+            wake.quiet_since = None;
+            return;
+        }
+        let since = *wake.quiet_since.get_or_insert(now);
+        if hearing || now.saturating_duration_since(since) < wake.timeout {
+            return;
+        }
+        self.set_awake(false);
+        self.rest(out);
+        self.sync_idle(out);
     }
     fn index_of(&self, id: &str) -> Result<usize, &'static str> {
         self.roster
@@ -249,6 +306,8 @@ impl Controller {
                 Status::Muted
             } else if self.active {
                 Status::Thinking
+            } else if self.asleep() {
+                Status::Standby
             } else {
                 Status::Listening
             },
@@ -306,6 +365,7 @@ impl Controller {
         if !self.ready
             || self.muted
             || self.paused
+            || self.asleep()
             || self.active
             || self.hearing.is_some()
             || self.playing
@@ -340,6 +400,7 @@ impl Controller {
         self.ready
             && !self.muted
             && !self.paused
+            && !self.asleep()
             && !self.active
             && self.hearing.is_none()
             && !self.playing
@@ -415,6 +476,13 @@ impl Controller {
         if self.muted || !self.ready {
             return;
         }
+        // In standby only the transcript matters: nothing is held or shown.
+        if self.asleep() {
+            self.hearing = Some(id);
+            self.heard_over = None;
+            self.held_turn = None;
+            return;
+        }
         // Only the transcript tells whether this is an interruption, so nothing is lost yet.
         if self.playing {
             self.heard_over =
@@ -488,7 +556,25 @@ impl Controller {
             self.resume(id, out, actions);
             return;
         }
-        let resolved = crate::addressing::resolve(&self.roster, &text);
+        let woken = self
+            .wake
+            .as_ref()
+            .and_then(|wake| crate::addressing::strip_wake(&wake.word, &text));
+        let waking = self.asleep();
+        let said = woken.filter(|rest| !rest.is_empty()).unwrap_or(&text);
+        let resolved = crate::addressing::resolve(&self.roster, said);
+        if waking {
+            if woken.is_none() && !resolved.addressed {
+                self.resume(id, out, actions);
+                return;
+            }
+            self.set_awake(true);
+            if woken == Some("") {
+                actions.push(Action::Release(id));
+                self.acknowledge_wake(out, actions);
+                return;
+            }
+        }
         let heard_over = self.heard_over.take();
         let busy = self.active || self.playing || heard_over.is_some();
         let spoken = heard_over.unwrap_or_default();
@@ -501,8 +587,19 @@ impl Controller {
             Intent::HangUp => Some(Command::HangUp),
             Intent::Prompt => None,
         };
-        self.interrupt(id, out, actions);
+        let sleep =
+            self.wake.is_some() && command != Some(Command::HangUp) && sleeps(&resolved.text);
+        let command = if sleep { Some(Command::Stop) } else { command };
+        if waking {
+            // Nothing is running in standby, and held announcements must survive waking.
+            actions.push(Action::Release(id));
+        } else {
+            self.interrupt(id, out, actions);
+        }
         if let Some(command) = command {
+            if sleep {
+                self.set_awake(false);
+            }
             out.push(Engine::Command { command });
             self.rest(out);
             return;
@@ -526,6 +623,15 @@ impl Controller {
             from: None,
         });
         self.status(Status::Thinking, out);
+    }
+    /// Only the wake word was said: confirm that the next words will be acted on.
+    fn acknowledge_wake(&mut self, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
+        self.push_cancel(actions);
+        self.speaking_as = 0;
+        self.speech_chunks = 0;
+        self.speech_clipped = false;
+        self.speak(vec!["Okay.".into()], false, out, actions);
+        actions.push(Action::Finish);
     }
     fn drained_inner(&mut self, out: &mut Vec<Engine>, actions: &mut Vec<Action>) {
         self.playing = false;
@@ -1552,6 +1658,94 @@ mod tests {
             voice: voice.into(),
         })
         .collect()
+    }
+    fn sleeper() -> Controller {
+        let mut c = Controller::default();
+        c.set_wake("Morpheus".into(), WAKE_TIMEOUT);
+        c.ready(&mut vec![], &mut vec![]);
+        c
+    }
+    fn prompted(out: &[Engine]) -> Option<&str> {
+        out.iter().find_map(|e| match e {
+            Engine::Prompt { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+    }
+    #[test]
+    fn standby_ignores_speech_until_the_wake_word() {
+        let mut c = sleeper();
+        assert_eq!(c.status, Status::Standby);
+        for text in ["run the tests", "ask Morpheus later", "stop", "hang up"] {
+            let (out, actions) = prompt(&mut c, text);
+            assert!(out.is_empty(), "{text}: {out:?}");
+            assert!(!actions.iter().any(|a| matches!(a, Action::Hold(_))));
+        }
+        let (out, _) = prompt(&mut c, "Hey Morpheus, run the tests.");
+        assert_eq!(prompted(&out), Some("run the tests."));
+    }
+    #[test]
+    fn the_wake_word_alone_is_acknowledged_and_follow_ups_need_none() {
+        let mut c = sleeper();
+        let (out, actions) = prompt(&mut c, "Morpheus.");
+        assert!(prompted(&out).is_none());
+        assert!(actions.contains(&Action::Speak("Okay.".into())));
+        c.drained(&mut vec![], &mut vec![]);
+        assert_eq!(c.status, Status::Listening);
+        let (out, _) = prompt(&mut c, "run the tests");
+        assert_eq!(prompted(&out), Some("run the tests"));
+    }
+    #[test]
+    fn stop_returns_to_standby_whether_busy_or_not() {
+        for stop in ["Stop.", "Morpheus, stop.", "Stop listening, please."] {
+            for busy in [true, false] {
+                let mut c = sleeper();
+                prompt(&mut c, "Morpheus, run the tests");
+                if !busy {
+                    let reason = Reason::Completed;
+                    c.host(Host::TurnEnd { turn: 1, reason }, &mut vec![], &mut vec![])
+                        .unwrap();
+                }
+                let (out, _) = prompt(&mut c, stop);
+                assert!(prompted(&out).is_none(), "{stop}");
+                assert_eq!(c.status, Status::Standby, "{stop} {busy}");
+                assert!(prompted(&prompt(&mut c, "run the tests").0).is_none());
+            }
+        }
+    }
+    #[test]
+    fn long_silence_returns_to_standby_but_work_does_not_count() {
+        let mut c = sleeper();
+        prompt(&mut c, "Morpheus, run the tests");
+        let start = Instant::now();
+        c.poll_standby(start, &mut vec![]);
+        c.poll_standby(start + WAKE_TIMEOUT * 2, &mut vec![]);
+        assert_eq!(c.status, Status::Thinking);
+        let reason = Reason::Completed;
+        c.host(Host::TurnEnd { turn: 1, reason }, &mut vec![], &mut vec![])
+            .unwrap();
+        let quiet = start + WAKE_TIMEOUT * 3;
+        c.poll_standby(quiet, &mut vec![]);
+        prompt(&mut c, "um");
+        c.poll_standby(quiet + WAKE_TIMEOUT - Duration::from_millis(1), &mut vec![]);
+        assert_eq!(c.status, Status::Listening);
+        c.poll_standby(quiet + WAKE_TIMEOUT, &mut vec![]);
+        assert_eq!(c.status, Status::Standby);
+    }
+    #[test]
+    fn announcements_wait_for_the_wake_word() {
+        let mut c = sleeper();
+        let mut actions = vec![];
+        let message = Host::Announcement {
+            speaker: "a1".into(),
+            reply: "r".into(),
+            text: "The build passed.".into(),
+        };
+        c.host(message, &mut vec![], &mut actions).unwrap();
+        assert!(actions.is_empty() && !c.is_idle());
+        prompt(&mut c, "Morpheus");
+        let mut actions = vec![];
+        c.drained(&mut vec![], &mut actions);
+        assert!(actions.contains(&Action::Speak("The build passed.".into())));
     }
     fn team() -> Controller {
         let mut c = Controller::default();
