@@ -50,6 +50,14 @@ test("release version: a tagged current version moves to the next patch", () => 
   assert.equal(releaseVersion({ current: "1.9.9", tags: ["v1.9.9"], mode: "stable" }), "1.9.10");
 });
 
+test("release version: the bump chooses which part of a tagged version moves", () => {
+  const input = { current: "0.2.3", tags: ["v0.2.3"], mode: "stable" };
+  assert.equal(releaseVersion({ ...input, bump: "patch" }), "0.2.4");
+  assert.equal(releaseVersion({ ...input, bump: "minor" }), "0.3.0");
+  assert.equal(releaseVersion({ ...input, bump: "major" }), "1.0.0");
+  assert.throws(() => releaseVersion({ ...input, bump: "huge" }));
+});
+
 test("release version: pull request builds append the PR and run number", () => {
   assert.equal(
     releaseVersion({ current: "0.1.0", tags: [], mode: "pr", pr: 7, run: 12 }),

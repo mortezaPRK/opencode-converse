@@ -37,8 +37,7 @@ and `assets/engines.json`. Change it everywhere at once with:
 npm run version:set -- 0.2.0
 ```
 
-A test fails when they disagree. Minor and major bumps are a deliberate version
-edit in a pull request; the release workflow only ever bumps the patch.
+A test fails when they disagree. The release workflow sets the version itself.
 
 ## Releases
 
@@ -49,9 +48,10 @@ GitHub release with the engines and `native/THIRD_PARTY.md`, verifies the upload
 assets against the manifest, publishes to npm, and only then publishes the
 release.
 
-**Version rule.** If the tag `v<version in package.json>` does not exist, that
-version is released as it is; otherwise the next patch is. The first run releases
-`0.1.0`, the next `0.1.1`.
+**Version rule.** Choose `patch` (default), `minor`, or `major` as the `bump` input.
+If the tag `v<version in package.json>` does not exist, that version is released as
+it is; otherwise it is bumped as chosen. For example, from a released `0.2.0`,
+`patch` gives `0.2.1` and `minor` gives `0.3.0`.
 
 **Stable (run on `main`).** Commits `Release v<version>` (version files and
 `engines.json`), tags it, pushes `main` and the tag atomically, then releases to
@@ -69,7 +69,7 @@ released, or published. Use it before the one-time setup below is done.
 
 **Failure.** If a step after the draft release is created fails before `npm publish`,
 the draft is deleted (and, for prereleases, its tag). For a stable release the
-pushed commit and tag stay: either fix the cause and run again (the next patch is
+pushed commit and tag stay: either fix the cause and run again (a newer version is
 released), or delete the tag (`git push origin :refs/tags/v<version>`) and revert the
 `Release v<version>` commit. If npm publishing succeeded but publishing the draft
 release failed, publish the draft by hand.

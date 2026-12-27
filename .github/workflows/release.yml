@@ -5,6 +5,15 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      bump:
+        description: Version bump
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
       dry_run:
         description: Build and check only; do not tag, release, or publish
         type: boolean
@@ -71,8 +80,9 @@ jobs:
           MODE: ${{ steps.mode.outputs.mode }}
           PR: ${{ steps.mode.outputs.pr }}
           RUN: ${{ github.run_number }}
+          BUMP: ${{ inputs.bump }}
         run: |
-          version=$(node scripts/release-version.mjs "--mode=$MODE" "--pr=$PR" "--run=$RUN")
+          version=$(node scripts/release-version.mjs "--mode=$MODE" "--pr=$PR" "--run=$RUN" "--bump=$BUMP")
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
             echo "::error::Tag v$version already exists"
             exit 1
