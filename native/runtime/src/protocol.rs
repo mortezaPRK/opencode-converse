@@ -35,6 +35,9 @@ pub struct Settings {
     /// When set, the conversation waits in standby until this word is spoken.
     #[serde(default)]
     pub wake_word: Option<String>,
+    /// Silence before an awake conversation returns to standby.
+    #[serde(default)]
+    pub wake_timeout_seconds: Option<u16>,
     /// Loopback audio pipe of a remote host. Present exactly in `run --headless`.
     #[serde(default)]
     pub headless_audio: Option<HeadlessAudioSetting>,
@@ -231,6 +234,12 @@ impl Host {
                         || !word.bytes().all(|b| b.is_ascii_alphabetic())
                 }) {
                     return Err("Invalid wake word");
+                }
+                if settings
+                    .wake_timeout_seconds
+                    .is_some_and(|seconds| !(5..=600).contains(&seconds))
+                {
+                    return Err("Invalid wake timeout");
                 }
                 if settings
                     .headless_audio

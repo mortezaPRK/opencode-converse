@@ -30,9 +30,14 @@ pub enum Action {
     Voice(String),
 }
 
+/// Silence before an awake conversation returns to standby, unless configured.
+pub const WAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
 struct Wake {
     word: String,
+    timeout: Duration,
     awake: bool,
+    quiet_since: Option<Instant>,
 }
 
 /// Replies from other speakers waiting for the floor. Bounded by count and bytes.
@@ -159,8 +164,13 @@ impl Controller {
         }
     }
     /// Require a wake word. Called once, before the conversation is ready.
-    pub fn set_wake(&mut self, word: String) {
-        self.wake = Some(Wake { word, awake: false });
+    pub fn set_wake(&mut self, word: String, timeout: Duration) {
+        self.wake = Some(Wake {
+            word,
+            timeout,
+            awake: false,
+            quiet_since: None,
+        });
     }
     fn asleep(&self) -> bool {
         self.wake.as_ref().is_some_and(|wake| !wake.awake)
@@ -168,7 +178,34 @@ impl Controller {
     fn set_awake(&mut self, awake: bool) {
         if let Some(wake) = &mut self.wake {
             wake.awake = awake;
+            wake.quiet_since = None;
         }
+    }
+    /// Return to standby after a long enough silence. Work in progress never counts as
+    /// silence, and ignored noise does not restart the countdown.
+    pub fn poll_standby(&mut self, now: Instant, out: &mut Vec<Engine>) {
+        let busy = !self.ready
+            || self.muted
+            || self.paused
+            || self.active
+            || self.playing
+            || self.reply.is_some()
+            || !self.queue.is_empty();
+        let hearing = self.hearing.is_some();
+        let Some(wake) = self.wake.as_mut().filter(|wake| wake.awake) else {
+            return;
+        };
+        if busy {
+            wake.quiet_since = None;
+            return;
+        }
+        let since = *wake.quiet_since.get_or_insert(now);
+        if hearing || now.saturating_duration_since(since) < wake.timeout {
+            return;
+        }
+        self.set_awake(false);
+        self.rest(out);
+        self.sync_idle(out);
     }
     fn index_of(&self, id: &str) -> Result<usize, &'static str> {
         self.roster
@@ -1624,7 +1661,7 @@ mod tests {
     }
     fn sleeper() -> Controller {
         let mut c = Controller::default();
-        c.set_wake("Morpheus".into());
+        c.set_wake("Morpheus".into(), WAKE_TIMEOUT);
         c.ready(&mut vec![], &mut vec![]);
         c
     }
@@ -1674,6 +1711,25 @@ mod tests {
                 assert!(prompted(&prompt(&mut c, "run the tests").0).is_none());
             }
         }
+    }
+    #[test]
+    fn long_silence_returns_to_standby_but_work_does_not_count() {
+        let mut c = sleeper();
+        prompt(&mut c, "Morpheus, run the tests");
+        let start = Instant::now();
+        c.poll_standby(start, &mut vec![]);
+        c.poll_standby(start + WAKE_TIMEOUT * 2, &mut vec![]);
+        assert_eq!(c.status, Status::Thinking);
+        let reason = Reason::Completed;
+        c.host(Host::TurnEnd { turn: 1, reason }, &mut vec![], &mut vec![])
+            .unwrap();
+        let quiet = start + WAKE_TIMEOUT * 3;
+        c.poll_standby(quiet, &mut vec![]);
+        prompt(&mut c, "um");
+        c.poll_standby(quiet + WAKE_TIMEOUT - Duration::from_millis(1), &mut vec![]);
+        assert_eq!(c.status, Status::Listening);
+        c.poll_standby(quiet + WAKE_TIMEOUT, &mut vec![]);
+        assert_eq!(c.status, Status::Standby);
     }
     #[test]
     fn announcements_wait_for_the_wake_word() {
