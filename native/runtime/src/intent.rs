@@ -25,6 +25,13 @@ const STOP: &[&str] = &[
     "wait",
     "hold on",
 ];
+const SLEEP: &[&str] = &[
+    "stop",
+    "stop it",
+    "stop that",
+    "stop stop",
+    "stop listening",
+];
 const NOISE: &[&str] = &[
     "um", "umm", "uh", "uhm", "erm", "er", "hm", "hmm", "mm", "mmm", "mhm", "mhn", "aha", "haha",
     "ah", "oh", "huh",
@@ -74,6 +81,11 @@ pub fn classify(text: &str, busy: bool, spoken: &str) -> Intent {
         return Intent::Ignore;
     }
     Intent::Prompt
+}
+
+/// Whether the whole utterance sends a wake-word conversation back to standby.
+pub fn sleeps(text: &str) -> bool {
+    SLEEP.contains(&strip(&words(text), POLITE).as_str())
 }
 
 /// A command the voice itself spoke a moment ago. Commands are too short for `is_echo`.

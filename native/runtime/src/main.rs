@@ -479,6 +479,9 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
                     controller.set_roster(participants);
                 }
                 controller.agent_chat = settings.agent_chat_enabled();
+                if let Some(word) = settings.wake_word.clone() {
+                    controller.set_wake(word);
+                }
                 if mode == Mode::Fixture {
                     controller.ready(&mut out, &mut actions);
                     controller.hearing_over(1, None, &mut out, &mut actions);

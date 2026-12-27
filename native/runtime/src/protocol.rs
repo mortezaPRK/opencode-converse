@@ -32,6 +32,9 @@ pub struct Settings {
     /// Whether an agent's reply that addresses another agent is relayed to that agent.
     #[serde(default)]
     pub agent_chat: Option<AgentChatSetting>,
+    /// When set, the conversation waits in standby until this word is spoken.
+    #[serde(default)]
+    pub wake_word: Option<String>,
     /// Loopback audio pipe of a remote host. Present exactly in `run --headless`.
     #[serde(default)]
     pub headless_audio: Option<HeadlessAudioSetting>,
@@ -223,6 +226,12 @@ impl Host {
                 {
                     return Err("Invalid participants");
                 }
+                if settings.wake_word.as_deref().is_some_and(|word| {
+                    !(2..=16).contains(&word.len())
+                        || !word.bytes().all(|b| b.is_ascii_alphabetic())
+                }) {
+                    return Err("Invalid wake word");
+                }
                 if settings
                     .headless_audio
                     .as_ref()
@@ -300,6 +309,8 @@ pub enum Status {
     Thinking,
     Speaking,
     Muted,
+    /// Listening only for the wake word.
+    Standby,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]

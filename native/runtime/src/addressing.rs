@@ -123,6 +123,21 @@ fn finish(index: usize, text: &str, original: &str) -> Resolved {
     }
 }
 
+/// The transcript after a leading wake word ("Morpheus, ...", "hey Morpheus ..."), empty
+/// when only the word was said. `None` when it does not start with it.
+pub fn strip_wake<'a>(wake: &str, transcript: &'a str) -> Option<&'a str> {
+    let wake = [Participant {
+        name: wake.to_owned(),
+        ..Participant::implicit()
+    }];
+    let ws = words(transcript);
+    let greeted =
+        ws.len() > 1 && GREETINGS.contains(&fold(ws[0].text).iter().collect::<String>().as_str());
+    let word = ws.get(usize::from(greeted))?;
+    matches(word.text, &wake)?;
+    Some(strip_separators(&transcript[word.end..]).trim_end())
+}
+
 /// Leading ("Ada, check the build", "hey ada check") or trailing ("check the build, Ada")
 /// vocative. A name in the middle of a sentence is not addressing ("ask Grace to ...").
 /// With one participant nothing is stripped. No name resolves to the first participant.
