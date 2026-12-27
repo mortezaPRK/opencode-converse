@@ -20,6 +20,8 @@ export interface RuntimeConfig {
   readonly acknowledgement?: Acknowledgement;
   readonly echoCancellation?: EchoCancellation;
   readonly agentChat?: AgentChat;
+  readonly wakeWord?: string;
+  readonly wakeTimeoutSeconds?: number;
 }
 
 export type RealtimeAuth = "ephemeral" | "none";
@@ -86,6 +88,8 @@ export const PLUGIN_OPTION_KEYS = [
   "echoCancellation",
   "agentChat",
   "agents",
+  "wakeWord",
+  "wakeTimeoutSeconds",
 ] as const;
 
 export type Endpointing = "responsive" | "patient";
@@ -197,6 +201,22 @@ function agentChatOption(value: unknown): AgentChat | undefined {
   return value;
 }
 
+function wakeWordOption(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !/^[A-Za-z]{2,16}$/.test(value))
+    throw new Error("wakeWord must be 2 to 16 ASCII letters");
+  if (RESERVED_NAMES.has(value.toLowerCase()))
+    throw new Error(`wakeWord "${value}" is reserved; choose another spoken word`);
+  return value;
+}
+
+function wakeTimeoutOption(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isSafeInteger(value) || (value as number) < 5 || (value as number) > 600)
+    throw new Error("wakeTimeoutSeconds must be an integer between 5 and 600");
+  return value as number;
+}
+
 const AGENT_KEYS = ["name", "voice", "agent", "model", "prompt"] as const;
 
 function agentOption(value: unknown, index: number): AgentConfig {
@@ -288,6 +308,8 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig {
   const echoCancellation = echoCancellationOption(input.echoCancellation);
   const agents = agentsOption(input.agents);
   const agentChat = agentChatOption(input.agentChat);
+  const wakeWord = wakeWordOption(input.wakeWord);
+  const wakeTimeoutSeconds = wakeTimeoutOption(input.wakeTimeoutSeconds);
   return {
     ...(agents === undefined ? {} : { agents }),
     ...(asrThreads === undefined ? {} : { asrThreads }),
@@ -296,6 +318,8 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig {
     ...(acknowledgement === undefined ? {} : { acknowledgement }),
     ...(echoCancellation === undefined ? {} : { echoCancellation }),
     ...(agentChat === undefined ? {} : { agentChat }),
+    ...(wakeWord === undefined ? {} : { wakeWord }),
+    ...(wakeTimeoutSeconds === undefined ? {} : { wakeTimeoutSeconds }),
   };
 }
 

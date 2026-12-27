@@ -8,7 +8,8 @@ export type VoiceStatus =
   | "hearing"
   | "thinking"
   | "speaking"
-  | "muted";
+  | "muted"
+  | "standby";
 
 export type { Participant } from "./config.js";
 import type { AgentChat, Participant } from "./config.js";
@@ -32,6 +33,10 @@ export interface LocalSettings {
   echoCancellation?: EchoCancellation;
   /** Whether an agent's reply that addresses another agent is relayed to that agent. */
   agentChat?: AgentChat;
+  /** Wait in standby until this word is spoken; absent means always listening. */
+  wakeWord?: string;
+  /** Silence before an awake conversation returns to standby. */
+  wakeTimeoutSeconds?: number;
 }
 
 /** Why the engine refused an agent-to-agent hand-off. */

@@ -81,6 +81,14 @@ const STATES: Record<VoiceStatus, Omit<Presence, "state" | "active">> = {
     frames: ["▅▃▁", "▃▅▃", "▁▃▅", "▃▁▅"],
     interval: 180,
   },
+  standby: {
+    label: "Standby",
+    detail: "Say the wake word to start.",
+    icon: "outline-wave-audio",
+    tone: "muted",
+    frames: ["◌"],
+    interval: 0,
+  },
   muted: {
     label: "Muted",
     detail: "Mic off. The conversation keeps running.",
@@ -99,6 +107,7 @@ const VOICE_STATUSES: readonly VoiceStatus[] = [
   "thinking",
   "speaking",
   "muted",
+  "standby",
 ];
 
 /**

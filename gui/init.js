@@ -66,6 +66,12 @@ const STATUS = {
     icon: "speech-bubble",
     tone: "info",
   },
+  standby: {
+    label: "Standby",
+    detail: "Say the wake word to start.",
+    icon: "outline-wave-audio",
+    tone: "muted",
+  },
   muted: {
     label: "Muted",
     detail: "Mic off. The conversation keeps running.",
