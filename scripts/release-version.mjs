@@ -8,17 +8,20 @@ const positive = (value) => Number.isSafeInteger(value) && value > 0;
 
 /**
  * If `v<current>` is not tagged yet the current version is released as it is;
- * otherwise the next patch is. Pull request builds append `-pr.<PR>.<run>`.
+ * otherwise it is bumped by `bump`. Pull request builds append `-pr.<PR>.<run>`.
  */
-export function releaseVersion({ current, tags, mode, pr, run }) {
+export function releaseVersion({ current, tags, mode, pr, run, bump = "patch" }) {
   if (typeof current !== "string" || !PLAIN.test(current))
     throw new Error(`The repository version must be plain major.minor.patch, got ${current}`);
   if (!Array.isArray(tags)) throw new Error("tags must be a list");
   if (mode !== "stable" && mode !== "pr") throw new Error(`Unknown mode ${String(mode)}`);
+  if (!["patch", "minor", "major"].includes(bump)) throw new Error(`Unknown bump ${String(bump)}`);
   let next = current;
   if (tags.includes(`v${current}`)) {
     const [major, minor, patch] = current.split(".").map(Number);
-    next = `${major}.${minor}.${patch + 1}`;
+    if (bump === "major") next = `${major + 1}.0.0`;
+    else if (bump === "minor") next = `${major}.${minor + 1}.0`;
+    else next = `${major}.${minor}.${patch + 1}`;
   }
   if (mode === "stable") return next;
   if (!positive(pr)) throw new Error("A pull request number is required");
@@ -44,6 +47,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
         current,
         tags,
         mode: args.mode,
+        bump: args.bump || undefined,
         pr: args.pr ? Number(args.pr) : undefined,
         run: args.run ? Number(args.run) : undefined,
       }),
