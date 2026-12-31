@@ -4,7 +4,14 @@ import { posix, win32 } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import { MAX_FRAME_BYTES } from "../dist/protocol.js";
-import { engineExecutable, RUNTIME_VERSION, stateDir } from "../dist/client/engine.js";
+import {
+  debugLogEnvironment,
+  debugLogPath,
+  engineExecutable,
+  RUNTIME_VERSION,
+  stateDir,
+} from "../dist/client/engine.js";
+import { parseRuntimeConfig } from "../dist/config.js";
 import {
   localSettings,
   parseEngineMessage,
@@ -559,4 +566,31 @@ test("engine frames carry validated speakers", async () => {
     { type: "prompt", turn: 1, speaker: "../x", addressed: false, text: "x" },
   ])
     assert.throws(() => parseEngineMessage(bad), /Invalid Converse frame/, JSON.stringify(bad));
+});
+
+test("debugLog config: boolean only, rejects arbitrary paths", () => {
+  assert.equal(parseRuntimeConfig({}).debugLog, undefined);
+  assert.equal(parseRuntimeConfig({ debugLog: false }).debugLog, undefined);
+  assert.equal(parseRuntimeConfig({ debugLog: true }).debugLog, true);
+  assert.throws(() => parseRuntimeConfig({ debugLog: "/tmp/x.log" }), /debugLog/);
+  assert.throws(() => parseRuntimeConfig({ debugLog: "" }), /debugLog/);
+  assert.throws(() => parseRuntimeConfig({ debugLog: 42 }), /debugLog/);
+});
+
+test("debugLog path: off unless true, fixed under the state folder", () => {
+  const platform = "darwin";
+  const home = "/home/me";
+  assert.equal(debugLogPath(undefined), undefined);
+  assert.equal(debugLogPath({}), undefined);
+  assert.equal(debugLogPath({ debugLog: false }), undefined);
+  assert.equal(
+    debugLogPath({ debugLog: true }, { env: {}, platform, home }),
+    stateDir({ env: {}, platform, home }) + "/logs/engine-debug.log",
+  );
+});
+
+test("debugLog env: boolean toggle only", () => {
+  assert.deepEqual(debugLogEnvironment(undefined), {});
+  assert.deepEqual(debugLogEnvironment({ debugLog: false }), {});
+  assert.deepEqual(debugLogEnvironment({ debugLog: true }), { CONVERSE_DEBUG_LOG: "1" });
 });

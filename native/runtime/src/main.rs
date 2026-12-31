@@ -3,6 +3,7 @@ mod addressing;
 mod audio;
 mod chain;
 mod controller;
+mod debuglog;
 mod generation;
 mod intent;
 mod inventory;
@@ -109,9 +110,11 @@ fn queued_failure(rx: &mpsc::Receiver<Input>) -> Option<(&'static str, String)> 
 }
 
 fn error(code: &'static str, message: impl Into<String>) {
+    let message = message.into();
+    crate::cdebug!("FATAL code={} message={}", code, message);
     let _ = emit(&[Engine::Error {
         code,
-        message: message.into(),
+        message,
         fatal: true,
     }]);
 }
@@ -123,6 +126,7 @@ fn reader(tx: SyncSender<Input>, stop: Arc<AtomicU8>) {
         let result = frame(&mut stdin);
         match result {
             Ok(None) => {
+                crate::cdebug!("READER stdin EOF -> stop=1");
                 stop.store(1, Ordering::Release);
                 return;
             }
@@ -131,6 +135,7 @@ fn reader(tx: SyncSender<Input>, stop: Arc<AtomicU8>) {
                 match message {
                     Ok(message) => {
                         if let Err(message) = message.validate() {
+                            crate::cdebug!("READER invalid frame -> stop=2: {message}");
                             let _ = tx.try_send(Input::Failure("invalid_protocol", message.into()));
                             stop.store(2, Ordering::Release);
                             return;
@@ -139,6 +144,7 @@ fn reader(tx: SyncSender<Input>, stop: Arc<AtomicU8>) {
                         // Bounded backpressure for valid host bursts, not a fatal
                         // conversation error. This reader is never the stdio controller.
                         if tx.send(Input::Host(message)).is_err() {
+                            crate::cdebug!("READER host-send failed (queue full) -> stop=3");
                             stop.store(3, Ordering::Release);
                             return;
                         }
@@ -357,6 +363,14 @@ impl Backend {
         }
         true
     }
+    /// Diagnostic detail explaining why `healthy()` is false.
+    fn health_reason(&self) -> String {
+        #[cfg(feature = "native-audio")]
+        if let Some(audio) = &self.audio {
+            return audio.health_reason();
+        }
+        "fixture: no audio backend".to_string()
+    }
     fn can_drain(&self, epoch: u64) -> bool {
         #[cfg(feature = "native-audio")]
         if let Some(audio) = &self.audio {
@@ -421,6 +435,7 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
             return 0;
         }
         if stopped == 3 {
+            crate::cdebug!("LOOP queue_overflow exit (host input queue exceeded capacity)");
             error(
                 "queue_overflow",
                 "Host input queue exceeded its fixed capacity",
@@ -428,7 +443,9 @@ fn run(mode: Mode, test_state_dir: Option<PathBuf>) -> i32 {
             return 1;
         }
         if !backend.healthy() {
+            crate::cdebug!("LOOP unhealthy: reason={}", backend.health_reason());
             if let Some((code, message)) = queued_failure(&rx) {
+                crate::cdebug!("LOOP unhealthy: queued failure code={code} message={message}");
                 error(code, message);
                 return 1;
             }
@@ -622,6 +639,12 @@ fn models_status(json: bool) -> i32 {
 }
 
 fn main() {
+    // Persist failure diagnostics to <state>/logs/engine-debug.log when
+    // CONVERSE_DEBUG_LOG is enabled; the JS host discards engine stderr.
+    debuglog::init();
+    #[cfg(feature = "native-audio")]
+    ve_audio::debuglog::set_sink(debuglog::log_audio);
+    debuglog::install_panic_hook();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match a.as_slice() {

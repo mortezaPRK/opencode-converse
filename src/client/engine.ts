@@ -16,7 +16,7 @@ import { open } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
-import { isAbsolutePath } from "../config.js";
+import { isAbsolutePath, type RuntimeConfig } from "../config.js";
 
 /** Engine installation layout version. Must match package.json. */
 export const RUNTIME_VERSION = "0.2.1";
@@ -78,6 +78,25 @@ export function stateDir(options: EngineOptions = {}): string {
           ? env.XDG_DATA_HOME
           : join(home, ".local", "share");
   return join(base, STATE_NAME);
+}
+
+/** Deterministic opt-in debug log location inside the state folder. */
+export function debugLogPath(
+  config: RuntimeConfig | undefined,
+  options: EngineOptions = {},
+): string | undefined {
+  if (config?.debugLog !== true) return undefined;
+  const platform = options.platform ?? process.platform;
+  const { join } = platformPath(platform);
+  return join(stateDir(options), "logs", "engine-debug.log");
+}
+
+/**
+ * Engine debug-log environment toggle. The engine always resolves the fixed
+ * state-folder path itself so server config can never choose a client path.
+ */
+export function debugLogEnvironment(config: RuntimeConfig | undefined): Record<string, string> {
+  return config?.debugLog === true ? { CONVERSE_DEBUG_LOG: "1" } : {};
 }
 
 /** Deterministic engine location inside the state folder. */

@@ -7,7 +7,7 @@ import {
   type HostMessage,
   type LocalSettings,
 } from "../protocol.js";
-import { RUNTIME_VERSION } from "./engine.js";
+import { debugLogEnvironment, RUNTIME_VERSION } from "./engine.js";
 
 export { RUNTIME_VERSION };
 
@@ -203,7 +203,7 @@ export function startRuntime(options: RuntimeOptions): Runtime {
     : spawn(requireExecutable(options.executable), args, {
         stdio: "pipe",
         windowsHide: true,
-        env: runtimeEnvironment(),
+        env: { ...runtimeEnvironment(), ...debugLogEnvironment(options.runtime) },
       });
   let pending: Buffer[] = [];
   let pendingBytes = 0;

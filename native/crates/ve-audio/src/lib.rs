@@ -1,4 +1,5 @@
 //! Full-duplex device I/O at native device rates, with off-callback resampling.
+pub mod debuglog;
 mod echo;
 mod headless;
 mod io;

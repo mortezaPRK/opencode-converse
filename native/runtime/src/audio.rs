@@ -244,6 +244,10 @@ pub struct Backend {
 struct WorkerHealth(Arc<AtomicBool>);
 impl Drop for WorkerHealth {
     fn drop(&mut self) {
+        crate::cdebug!(
+            "WORKER-HEALTH-GUARD-DROP thread={:?} (any thread exit sets the health flag)",
+            std::thread::current().name().unwrap_or("<unnamed>")
+        );
         self.0.store(true, Ordering::Release);
     }
 }
@@ -307,10 +311,28 @@ fn send(tx: &SyncSender<Input>, event: Input, health: &AtomicBool) -> anyhow::Re
     // Called only by model/control workers, never a capture callback. Apply
     // bounded backpressure to normal events; actual worker failures are also
     // signaled out-of-band by WorkerHealth even if their error event cannot fit.
-    tx.send(event).map_err(|_| {
+    let label = input_label(&event);
+    if tx.send(event).is_err() {
+        crate::cdebug!(
+            "EVENT-QUEUE-OVERFLOW input_type={label} capacity=64 (worker health flag set)"
+        );
         health.store(true, Ordering::Release);
-        anyhow::anyhow!("Runtime event queue exceeded its fixed capacity")
-    })
+        return Err(anyhow::anyhow!(
+            "Runtime event queue exceeded its fixed capacity"
+        ));
+    }
+    Ok(())
+}
+
+fn input_label(event: &Input) -> &'static str {
+    match event {
+        Input::Host(_) => "host",
+        Input::Ready => "ready",
+        Input::Hearing(..) => "hearing",
+        Input::Transcript(..) => "transcript",
+        Input::Drained(_) => "drained",
+        Input::Failure(..) => "failure",
+    }
 }
 
 fn capture_ready_before_open<T>(
@@ -532,6 +554,7 @@ impl Backend {
                         },
                     );
                     if let Err(e) = result {
+                        crate::cdebug!("ASR-WORKER-EXIT asr_error: {e}");
                         let _ = asr_events.try_send(Input::Failure("asr_error", e.to_string()));
                     }
                 });
@@ -638,6 +661,7 @@ impl Backend {
                             }
                         })();
                         if let Err(e) = result {
+                            crate::cdebug!("CAPTURE-MANAGER-EXIT capture_error: {e}");
                             let _ = manager_events
                                 .try_send(Input::Failure("capture_error", e.to_string()));
                         }
@@ -763,6 +787,7 @@ impl Backend {
                         Ok(())
                     })();
                     if let Err(e) = result {
+                        crate::cdebug!("INPUT-WORKER-EXIT capture_error: {e}");
                         let _ =
                             input_events.try_send(Input::Failure("capture_error", e.to_string()));
                     }
@@ -906,6 +931,7 @@ impl Backend {
                 Ok(())
             })();
             if let Err(e) = result {
+                crate::cdebug!("NATIVE-WORKER-EXIT native_error: {e}");
                 let _ = events.try_send(Input::Failure("native_error", e.to_string()));
             }
         });
@@ -1042,6 +1068,30 @@ impl Backend {
                 .playback
                 .lock()
                 .is_ok_and(|state| state.audio.as_ref().is_none_or(|a| !a.failed()))
+    }
+
+    /// Diagnostic detail explaining which unhealthy condition is active.
+    pub fn health_reason(&self) -> String {
+        if self.health.load(Ordering::Acquire) {
+            let mut reasons = vec!["worker-health-flag".to_string()];
+            match self.playback.lock() {
+                Ok(state) => {
+                    if state.audio.as_ref().is_some_and(|a| a.failed()) {
+                        reasons.push("output-stream-failed".to_string());
+                    }
+                }
+                Err(_) => reasons.push("playback-lock-poisoned".to_string()),
+            }
+            return reasons.join(" + ");
+        }
+        let Ok(state) = self.playback.lock() else {
+            return "playback-lock-poisoned".to_string();
+        };
+        if state.audio.as_ref().is_some_and(|a| a.failed()) {
+            "output-stream-failed".to_string()
+        } else {
+            "unknown (health flag clear, playback lock ok, output stream ok)".to_string()
+        }
     }
     pub fn can_drain(&self, epoch: u64) -> bool {
         self.playback

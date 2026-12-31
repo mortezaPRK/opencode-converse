@@ -19,6 +19,8 @@ export interface RuntimeConfig {
   readonly endpointing?: Endpointing;
   readonly acknowledgement?: Acknowledgement;
   readonly echoCancellation?: EchoCancellation;
+  /** Opt-in engine debug log under the state folder. */
+  readonly debugLog?: boolean;
   readonly agentChat?: AgentChat;
   readonly wakeWord?: string;
   readonly wakeTimeoutSeconds?: number;
@@ -86,6 +88,7 @@ export const PLUGIN_OPTION_KEYS = [
   "endpointing",
   "acknowledgement",
   "echoCancellation",
+  "debugLog",
   "agentChat",
   "agents",
   "wakeWord",
@@ -173,6 +176,12 @@ function threadOption(value: unknown, name: string): number | undefined {
   if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > MAX_THREADS)
     throw new Error(`${name} must be an integer between 1 and ${MAX_THREADS}`);
   return value as number;
+}
+
+function debugLogOption(value: unknown): boolean | undefined {
+  if (value === undefined || value === null || value === false) return undefined;
+  if (value === true) return true;
+  throw new Error("debugLog must be true or false");
 }
 
 function endpointingOption(value: unknown): Endpointing | undefined {
@@ -306,6 +315,7 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig {
   const endpointing = endpointingOption(input.endpointing);
   const acknowledgement = acknowledgementOption(input.acknowledgement);
   const echoCancellation = echoCancellationOption(input.echoCancellation);
+  const debugLog = debugLogOption(input.debugLog);
   const agents = agentsOption(input.agents);
   const agentChat = agentChatOption(input.agentChat);
   const wakeWord = wakeWordOption(input.wakeWord);
@@ -317,6 +327,7 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig {
     ...(endpointing === undefined ? {} : { endpointing }),
     ...(acknowledgement === undefined ? {} : { acknowledgement }),
     ...(echoCancellation === undefined ? {} : { echoCancellation }),
+    ...(debugLog === undefined ? {} : { debugLog }),
     ...(agentChat === undefined ? {} : { agentChat }),
     ...(wakeWord === undefined ? {} : { wakeWord }),
     ...(wakeTimeoutSeconds === undefined ? {} : { wakeTimeoutSeconds }),
